@@ -1,0 +1,5 @@
+24efbc491987a7f01eb5b9ef6a2be570f9d524934d970beb8e776fa1e2ae0d1f *python-3.11-slim.tar.gz
+46bb9b7e638815ee456a37ef3323d835a9b916bd9893a0c7558cf7f98d2a12f6 *nginx-1.27-alpine.tar.gz
+51712292d8e3278cfe6428a17cb791911c447a587d0785bbbfee880b634e730b *node-20-alpine.tar.gz
+ab1585632abbc014a3831bd39d1bcfe75f7fe3eb4dbadb9b57f1b98b0bef6e9c *postgres-16-alpine.tar.gz
+cdfaa663b262f8625f75c25f00026fdf037837a75e92fe5f2c40a846d4134916 *redis-7-alpine.tar.gz

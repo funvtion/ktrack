@@ -1,0 +1,34 @@
+[MAIN]
+# pylint 只对 ktrack 包运行，这里排除的是可能被误扫的构建产物目录
+ignore=build,dist,.venv,node_modules
+init-hook="import sys, os; sys.path.insert(0, os.path.join('backend', 'src'))"
+
+[FORMAT]
+max-line-length=110
+
+[MESSAGES CONTROL]
+disable=
+    # 类与函数的说明由模块 docstring + 类型注解 + docs/04 承担；
+    # Protocol 方法与 dataclass 字段写 docstring 是纯噪音，团队约定不强制。
+    missing-class-docstring,
+    missing-function-docstring,
+    # 依赖注入的 service 与 Pydantic 模型天然参数多、方法少，不是设计缺陷信号
+    too-many-arguments,
+    too-few-public-methods,
+    # 导入顺序由 ruff 的 isort 规则统一判定，pylint 不重复裁定，避免两套口径互相打架
+    wrong-import-order,
+    ungrouped-imports,
+    # 分层为 router → service → repository → model，跨层引用偶发是结构使然，出现即人工评审
+    cyclic-import
+
+[DESIGN]
+max-args=8
+max-attributes=15
+max-public-methods=25
+
+[TYPECHECK]
+# C 扩展与绘图库不追溯签名
+ignored-modules=numpy,pandas,matplotlib
+
+[VARIABLES]
+dummy-variables-rgx=^_.*$

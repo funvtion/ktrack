@@ -1,0 +1,73 @@
+# CNB 云原生构建流水线。
+# 只使用官方文档确认过的键：分支 → 事件 → workflow(name/stages/failStages)。
+# 不写 image/services：改用 uv 自行拉取 CPython，避免依赖尚未核实的 CNB 扩展字段。
+# 事件键名（push / pull_request）以 W0 那次 1 小时试跑为准，跑不通先改这一处。
+
+main:
+  push:
+    - name: 主干质量门禁
+      stages:
+        - name: 环境
+          script: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv python pin 3.11
+            uv sync --extra dev
+            uv run python -c "import sys; print(sys.version)"
+        - name: 内容守卫
+          script: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run --no-sync python backend/scripts/guard_committed_files.py --all
+        - name: 静态检查
+          script: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run --no-sync python -m ruff check backend
+            uv run --no-sync python -m black --check backend
+            uv run --no-sync python -m pylint --rcfile=.pylintrc backend/src/ktrack backend/scripts
+        - name: 类型
+          script: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run --no-sync python -m mypy backend/src backend/scripts
+        - name: 测试与覆盖率门禁
+          script: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run --no-sync python -m pytest --cov --cov-report=term-missing -q
+        - name: 评测可复现性
+          script: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run --no-sync python backend/scripts/eval.py
+      failStages:
+        - name: 失败提示
+          script: echo "主干流水线失败：先本地 make ci 复现，再修，不要直接重试"
+
+  pull_request:
+    - name: PR 快速门禁
+      stages:
+        - name: 环境
+          script: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv python pin 3.11
+            uv sync --extra dev
+        - name: 检查与快测试
+          script: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run --no-sync python -m ruff check backend
+            uv run --no-sync python -m pylint --rcfile=.pylintrc backend/src/ktrack backend/scripts
+            uv run --no-sync python -m pytest -q -m "not slow" --no-cov
+        - name: 镜像构建
+          script: |
+            docker build -f backend/Dockerfile -t ktrack-backend:pr backend
+            docker build -f frontend/Dockerfile -t ktrack-frontend:pr frontend
+
+develop:
+  push:
+    - name: 分支快跑
+      stages:
+        - name: 环境与快测试
+          script: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv python pin 3.11
+            uv sync --extra dev
+            uv run --no-sync python -m pytest -q -m "not slow" --no-cov

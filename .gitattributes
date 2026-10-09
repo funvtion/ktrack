@@ -1,0 +1,24 @@
+# 行尾统一由仓库决定，不由每个克隆者的 core.autocrlf 决定。
+# 不写这一份的后果：Windows 成员 checkout 出来的 Makefile / *.sh 带 CRLF，
+# make 报 "Missing separator"、容器里 bash 报 "$\r: command not found"，
+# 而同一个提交在 CI（Linux）上是好的 —— 这类问题最难定位。
+* text=auto eol=lf
+
+# 明确例外：Windows 批处理必须 CRLF 才能双击执行
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制：禁止任何换行/编码转换，git diff 也不该试图展开
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.gz binary
+*.tar binary
+*.npz binary
+*.whl binary
+*.pdf binary
+
+# 证据类文件保持原样即可，但要按文本做 diff
+*.jtl text
+*.csv text

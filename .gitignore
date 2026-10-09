@@ -1,0 +1,62 @@
+# ---------- 环境与密钥（仓库是公开的，这几条是安全线不是整洁线）----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*_rsa
+secrets/
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ---------- Node / 前端 ----------
+node_modules/
+frontend/dist/
+*.local
+.vite/
+
+# ---------- 大二进制：镜像 tar 走对象存储/release，不进 Git ----------
+deploy/images/*.tar
+deploy/images/*.tar.gz
+# MANIFEST.txt 与 tarballs.sha256 必须入库，离线复现靠它们校验
+
+# ---------- 压测原始数据（单文件常达数百 MB，只提交结论与截图）----------
+*.jtl
+load-tests/results/
+load-tests/report*/
+
+# ---------- 合成数据与种子数据：make data / make seed 可秒级重生成 ----------
+data/*.csv
+data/*.jsonl
+data/*.parquet
+data/*.npz
+!data/README.md
+
+# 生成的覆盖率 HTML 报告不入库，仓库只提交 docs/artifacts/ 里的截图与结论
+**/sitecustomize.py
+
+# ---------- 数据库 dump 绝对不入库 ----------
+*.sql.gz
+*.dump
+pgdata/
+
+# ---------- 编辑器 / 系统 ----------
+.idea/
+.vscode/*
+!.vscode/settings.json
+*.swp
+Thumbs.db
+.DS_Store

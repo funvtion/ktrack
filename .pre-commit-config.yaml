@@ -1,0 +1,38 @@
+# 全部用 local hook 调 `uv run`，不让 pre-commit 再建独立虚拟环境：
+# 一是省首次提交的下载时间，二是离线/受限网络下 pre-commit 依然可用（复现要求），
+# 三是 uv run 在 Windows 与 CI(Linux) 上路径写法一致。
+repos:
+  - repo: local
+    hooks:
+      - id: secret-guard
+        name: 拦截 .env / 镜像 tar / 压测原始数据 / 数据库 dump
+        entry: uv run --no-sync python backend/scripts/guard_committed_files.py
+        language: system
+        files: \.env$|\.tar$|\.tar\.gz$|\.jtl$|\.dump$|\.sql\.gz$|^pgdata/
+        exclude: ^\.env\.example$
+
+      - id: ruff
+        name: ruff（未用导入/风格错误）
+        entry: uv run --no-sync python -m ruff check --fix
+        language: system
+        files: \.py$
+
+      - id: black
+        name: black（格式化）
+        entry: uv run --no-sync python -m black --quiet
+        language: system
+        files: \.py$
+
+      - id: mypy
+        name: mypy（类型检查）
+        entry: uv run --no-sync python -m mypy
+        language: system
+        files: ^backend/src/.*\.py$
+        require_serial: true
+
+      - id: fast-tests
+        name: pytest 快子集（跳过 slow）
+        entry: uv run --no-sync python -m pytest -q -m "not slow" --no-cov
+        language: system
+        pass_filenames: false
+        always_run: true

@@ -1,0 +1,109 @@
+# KTrack · 基于知识追踪的自适应学习与错题诊断平台
+
+山东大学 软件工程 课程设计。后端 **FastAPI + PostgreSQL + Redis**，前端 **Vue 3 + Vite**，
+AI 内核是 **BKT（贝叶斯知识追踪）**——一个有闭式更新式的概率模型，不需要训练、不需要 GPU、
+不需要外网。解析文本层默认走模板，架构预留 LLM 接入点（未接入真实大模型，见 `models/README.md`）。
+
+仓库：<https://cnb.cool/sdu-ktrack/ktrack>
+
+## 5 分钟跑起来
+
+前提：Python 3.11（**Windows 若开着 Smart App Control，必须用 python.org 官方签名版建 venv**，
+否则 `_ssl.pyd` 被拦、测试会以 `LookupError: Backend 'asyncio' is not available` 的形式崩，
+处置见 `docs/09` 的 F-10）、[uv](https://docs.astral.sh/uv/)、Docker Desktop。
+
+下面每条命令都自带跨平台等价写法，**不依赖 make**（Windows 上 make 不是自带命令）。
+
+```bash
+git clone https://cnb.cool/sdu-ktrack/ktrack && cd ktrack
+
+# compose 的 api 服务声明了 env_file: .env，这个文件必须存在（内容全默认值，不含任何密钥）
+copy .env.example .env        # Linux/macOS 用 cp
+
+uv sync --extra dev                                   # 建 .venv 并装依赖（含 dev）
+uv run --no-sync python backend/scripts/gen_data.py    # 合成数据，固定种子 → 逐位可复现
+uv run --no-sync python -m pytest -q --cov             # 119 个用例 + 覆盖率门禁 70%
+docker compose up -d db cache                          # 只起 PostgreSQL + Redis
+uv run --no-sync python backend/scripts/run_api.py     # 后端热重载，不装容器也能跑
+```
+
+浏览器打开 <http://127.0.0.1:8000/api/docs>，`POST /api/v1/analytics/replay` 试一把序列重放。
+再开一个终端起前端：
+
+```bash
+cd frontend && npm ci && npm run dev        # http://127.0.0.1:5173，页面已接好"整班序列重放"
+```
+
+一条命令确认后端活着且不依赖数据库：
+
+```bash
+curl http://127.0.0.1:8000/healthz
+# {"status":"ok","version":"0.1.0","environment":"development","llm_provider":"template"}
+```
+
+装了 make 的话，上面四步分别是 `make venv` / `make data` / `make cov` / `make infra` + `make dev-api`，
+一条 `make ci` 跑完全部质量门禁。`docs/09-部署与复现手册.md` 是这套流程的完整版，含失败排查。
+
+## 三条复现路线
+
+同一份 `docker-compose.yml` 靠环境变量切换镜像来源，**不需要改文件**：
+
+| 路线 | 适用场景 | 怎么做 |
+| --- | --- | --- |
+| A 官方镜像 | 能直连 Docker Hub 或已配好镜像加速 | `make infra` 即可 |
+| B CNB 制品库 | 拉官方镜像慢/被 DNS 投毒 | `.env` 里设 `PG_IMAGE`/`REDIS_IMAGE`/`BACKEND_IMAGE`/`FRONTEND_IMAGE` |
+| C 完全离线 | 答辩现场无网 | `make offline-load && make offline-up`，镜像 tar.gz 在 `deploy/images/`（sha256 校验后 `docker load`） |
+
+路线 C 的 tar 包 **不进 Git**（216 MB，仓库是公开的），只提交 `MANIFEST.txt` 与 `tarballs.sha256`，
+tar 本体放 CNB 制品/Release 附件。
+
+## 目录地图
+
+```
+backend/src/ktrack/engine/   算法层：bkt / mastery / recommend / dataset / evaluate
+                             ↑ 这一层不许 import fastapi/sqlalchemy/redis/pydantic，
+                               由 tests/test_engine_purity.py 用 AST 扫描强制
+backend/src/ktrack/api/      路由与请求校验
+backend/src/ktrack/services/ LLM Provider 三档实现
+backend/src/ktrack/db/       ORM 基座（数据模型 W1 起逐表补齐）
+backend/scripts/             gen_data / eval / bench_replay / profile_replay / load_images
+frontend/                    Vue 3 + Element Plus + ECharts
+deploy/                      initdb SQL、离线镜像包
+docs/                        11 份交付文档 + artifacts（评测表、敏感性表、性能图、剖析报告）
+requirements/                70 条需求池，需求编号是 RTM 的主键
+load-tests/                  JMeter 三个场景的计划与验收阈值
+```
+
+## 质量门禁
+
+```bash
+make ci     # ruff + black + mypy + pylint + pytest --cov
+```
+
+当前状态（W0 骨架）：ruff/black/mypy 全清，pylint 10.00/10，pytest 119 passed，覆盖率 96.65%。
+
+可复现的核心结论，一条命令重跑：
+
+```bash
+make eval     # BKT vs 滑动窗口基线：AUC / RMSE / LogLoss + 参数敏感性 + 学习曲线图
+make bench    # 序列重放 朴素双层循环 vs 向量化：5.1x / 11.5x / 17.7x（200²/500²/1000²）
+```
+
+产出直接写进 `docs/artifacts/`，答辩 PPT 与 `docs/05`、`docs/06` 引用同一份文件，不手抄数字。
+
+## 演示数据说明
+
+W0 骨架还没有登录与账号体系（M1 才建 `users` 表），所以现在的"演示用户"就是
+`data/attempts.csv` 里的 **学生下标 0 / 1 / 2**——同一份固定种子数据里三种典型轨迹
+（快学型 / 慢热型 / 高遗忘型）。等 M1 的注册登录后，`docs/10-用户手册.md` 会给出对应的
+三个可登录账号，本节的下标示例同时保留，因为它是所有截图的数据来源。
+
+## 文档索引
+
+`docs/README.md` 是总目录。评审顺序建议 01 → 02 → 03 → 04 → 05 → 07 → 08 → 06 → 09 → 10 → 11。
+
+## 安全约束
+
+**这是公开仓库。** `.env`、数据库 dump、镜像 tar、`node_modules`、JMeter 结果全部在
+`.gitignore` 里，push 前由 `backend/scripts/guard_committed_files.py` 与 pre-commit 双重拦截。
+CI 的 token 走 CNB 内置密钥，不写进 `.cnb/` 配置文件。
