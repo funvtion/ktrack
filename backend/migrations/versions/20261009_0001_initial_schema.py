@@ -178,7 +178,7 @@ def upgrade() -> None:
         sa.Column("correct_answer", sa.JSON(), nullable=False),
         sa.Column("difficulty", sa.SmallInteger(), nullable=False),
         sa.Column("status", sa.String(length=20), server_default="draft", nullable=False),
-        sa.Column("is_deleted", sa.Boolean(), server_default=sa.false(), nullable=False),
+        sa.Column("is_deleted", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
