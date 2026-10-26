@@ -1,6 +1,6 @@
 # CNB 云原生构建流水线。
 # 只使用官方文档确认过的键：分支 → 事件 → workflow(name/stages/failStages)。
-# 不写 image/services：改用 uv 自行拉取 CPython，避免依赖尚未核实的 CNB 扩展字段。
+# 环境依赖由 uv 自行拉取 CPython；需要构建镜像的 PR 流水线显式启用官方 Docker 服务。
 # 事件键名（push / pull_request）以 W0 那次 1 小时试跑为准，跑不通先改这一处。
 
 master:
@@ -42,6 +42,8 @@ master:
 
   pull_request:
     - name: PR 快速门禁
+      services:
+        - docker
       stages:
         - name: 环境
           script: |

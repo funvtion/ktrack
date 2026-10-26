@@ -1,0 +1,64 @@
+"""纯函数知识点前驱图工具。"""
+
+from __future__ import annotations
+
+from collections.abc import Hashable, Mapping, Sequence
+from typing import TypeVar
+
+Node = TypeVar("Node", bound=Hashable)
+
+
+def prerequisite_closure(
+    knowledge_id: Node,
+    direct_prerequisites: Mapping[Node, Sequence[Node]],
+) -> set[Node]:
+    """返回知识点的全部直接与间接前驱。
+
+    使用迭代遍历，避免深层图触发 Python 递归深度限制。结果不包含起点；
+    对已有环采取 visited 去重，避免循环，但新增边应先用
+    :func:`find_prerequisite_cycle_path` 校验。
+    """
+    found: set[Node] = set()
+    pending = list(direct_prerequisites.get(knowledge_id, ()))
+    while pending:
+        prerequisite = pending.pop()
+        if prerequisite == knowledge_id or prerequisite in found:
+            continue
+        found.add(prerequisite)
+        pending.extend(direct_prerequisites.get(prerequisite, ()))
+    return found
+
+
+def find_prerequisite_cycle_path(
+    knowledge_id: Node,
+    new_prerequisite_id: Node,
+    direct_prerequisites: Mapping[Node, Sequence[Node]],
+) -> tuple[Node, ...] | None:
+    """返回新增前驱边会形成的环路径；无环时返回 ``None``。
+
+    邻接表约定为 ``知识点 -> 它的直接前驱列表``。例如已有 ``B -> A``，
+    再添加 ``A -> B`` 时返回 ``(A, B, A)``。路径搜索按节点字符串排序邻居，
+    使相同图输入得到确定结果。
+    """
+    if knowledge_id == new_prerequisite_id:
+        return (knowledge_id, knowledge_id)
+
+    parent_by_node: dict[Node, Node | None] = {new_prerequisite_id: None}
+    pending = [new_prerequisite_id]
+    while pending:
+        current = pending.pop()
+        if current == knowledge_id:
+            reverse_path: list[Node] = [current]
+            while parent_by_node[reverse_path[-1]] is not None:
+                parent = parent_by_node[reverse_path[-1]]
+                assert parent is not None
+                reverse_path.append(parent)
+            path = list(reversed(reverse_path))
+            return (knowledge_id, *path)
+
+        neighbors = sorted(direct_prerequisites.get(current, ()), key=str, reverse=True)
+        for neighbor in neighbors:
+            if neighbor not in parent_by_node:
+                parent_by_node[neighbor] = current
+                pending.append(neighbor)
+    return None

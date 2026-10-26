@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from .knowledge_graph import prerequisite_closure
 from .mastery import MasterySnapshot
 
 
@@ -17,25 +18,6 @@ class CandidateItem:
     item_id: int
     knowledge_id: int
     difficulty: float
-
-
-def prerequisite_closure(
-    knowledge_id: int,
-    direct_prerequisites: Mapping[int, Sequence[int]],
-    _seen: frozenset[int] | None = None,
-) -> set[int]:
-    """沿前驱边递归取全部祖先知识点（对应 SQL 侧的 WITH RECURSIVE）。"""
-    seen = set(_seen or ())
-    if knowledge_id in seen:
-        return set()  # 图中存在环，剪掉以免无限递归
-    seen.add(knowledge_id)
-    collected: set[int] = set()
-    for parent in direct_prerequisites.get(knowledge_id, ()):
-        if parent in seen:
-            continue
-        collected.add(parent)
-        collected |= prerequisite_closure(parent, direct_prerequisites, frozenset(seen))
-    return collected
 
 
 def is_unlocked(
