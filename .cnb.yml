@@ -3,7 +3,7 @@
 # 不写 image/services：改用 uv 自行拉取 CPython，避免依赖尚未核实的 CNB 扩展字段。
 # 事件键名（push / pull_request）以 W0 那次 1 小时试跑为准，跑不通先改这一处。
 
-main:
+master:
   push:
     - name: 主干质量门禁
       stages:
