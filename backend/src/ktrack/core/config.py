@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 120
 
     database_url: str = "postgresql+asyncpg://ktrack:ktrack_dev_only@127.0.0.1:5432/ktrack"
+    test_database_url: str = (
+        "postgresql+asyncpg://ktrack:ktrack_dev_only@127.0.0.1:5432/ktrack_test"
+    )
+    run_db_integration_tests: bool = False
     redis_url: str = "redis://127.0.0.1:6379/0"
 
     llm_provider: str = "template"

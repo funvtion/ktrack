@@ -1,21 +1,18 @@
-"""持久层基座自检：不连 PostgreSQL，用 aiosqlite 验证 session 装配链路。
-
-真实库的集成用例（Alembic 迁移、递归 CTE）在 W1 数据模型冻结后补，
-标记 @pytest.mark.slow，push 门禁不跑。
-"""
+"""持久层单元测试：不连 PostgreSQL，用 aiosqlite 验证模型与会话装配。"""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from typing import Any
 
+import bcrypt
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.orm import Mapped, mapped_column
 
 from ktrack.core.config import get_settings
 from ktrack.db import Base, get_engine, get_session, get_session_factory
+from ktrack.db.seed import DEMO_PASSWORD, DEMO_PASSWORD_HASH, seed_database
 
 SQLITE_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -31,19 +28,47 @@ def _clear_singletons() -> Iterator[None]:
 
 
 class TestBase:
-    def test_registry_starts_empty(self) -> None:
-        assert Base.metadata.tables == {}
+    def test_metadata_contains_the_frozen_14_tables(self) -> None:
+        assert set(Base.metadata.tables) == {
+            "attempts",
+            "audit_logs",
+            "class_members",
+            "classes",
+            "courses",
+            "explanation_cache",
+            "invite_codes",
+            "knowledge_points",
+            "mastery_snapshots",
+            "questions",
+            "recommendations",
+            "user_roles",
+            "users",
+            "wrong_questions",
+        }
 
-    def test_declarative_base_registers_a_table(self) -> None:
-        class _Demo(Base):  # 仅用于验证元数据注册
-            __tablename__ = "demo_probe"
-            __table_args__ = {"extend_existing": True}
+    async def test_schema_and_seed_are_sqlite_compatible_and_idempotent(self) -> None:
+        engine = create_async_engine(SQLITE_URL)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            first = await seed_database(session)
+            second = await seed_database(session)
+        assert first == second
+        assert second == {
+            "users": 3,
+            "user_roles": 3,
+            "courses": 1,
+            "classes": 1,
+            "class_members": 2,
+            "invite_codes": 1,
+            "knowledge_points": 5,
+            "questions": 5,
+        }
+        await engine.dispose()
 
-            id: Mapped[int] = mapped_column(primary_key=True)
-
-        assert "demo_probe" in Base.metadata.tables
-        assert [c.name for c in Base.metadata.tables["demo_probe"].primary_key.columns] == ["id"]
-        Base.metadata.remove(_Demo.__table__)
+    def test_demo_password_matches_seed_hash(self) -> None:
+        assert bcrypt.checkpw(DEMO_PASSWORD.encode(), DEMO_PASSWORD_HASH.encode())
 
 
 class TestEngineWiring:

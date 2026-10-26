@@ -9,11 +9,12 @@ endif
 
 COMPOSE ?= docker compose
 
-.PHONY: help venv env infra up ps logs down down-clean dev-api dev-web lint format type test cov ci data eval bench profile flame offline-load offline-up
+.PHONY: help venv env infra migrate seed up ps logs down down-clean dev-api dev-web lint format type test cov ci data eval bench profile flame offline-load offline-up
 
 help:
 	@echo "开发环境    venv / env"
 	@echo "起服务      dev-api（后端热重载，不依赖容器） / dev-web（vite） / infra（仅 db+cache） / up（全栈含前后端） / ps / logs / down / down-clean（连数据卷）"
+	@echo "数据库      migrate（Alembic 升到 head） / seed（幂等演示数据）"
 	@echo "质量门禁    lint / format / type / test / cov / ci"
 	@echo "算法与数据  data（合成数据） / eval（模型评测表） / bench（向量化前后耗时） / profile（cProfile 热点） / flame（py-spy 火焰图）"
 	@echo "离线复现    offline-load / offline-up（全程不需外网）"
@@ -27,6 +28,12 @@ env:
 
 infra: env
 	$(COMPOSE) up -d db cache
+
+migrate: env
+	$(PY) -m alembic -c backend/alembic.ini upgrade head
+
+seed: migrate
+	$(PY) backend/scripts/seed_db.py
 
 up: env
 	$(COMPOSE) up -d --build
@@ -65,10 +72,10 @@ type:
 	$(PY) -m mypy backend/src backend/scripts
 
 test:
-	$(PY) -m pytest -q
+	$(PY) -m pytest -q -m "not slow"
 
 cov:
-	$(PY) -m pytest --cov --cov-report=term-missing --cov-report=html
+	$(PY) -m pytest -m "not slow" --cov --cov-report=term-missing --cov-report=html
 	@echo "HTML 覆盖率报告：htmlcov/index.html（提交截图到 docs/artifacts/）"
 
 # CI 里跑的就是这一条；push 门禁另有 -m "not slow"

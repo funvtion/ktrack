@@ -21,9 +21,12 @@ git clone https://cnb.cool/sdu-ktrack/ktrack && cd ktrack
 copy .env.example .env        # Linux/macOS 用 cp
 
 uv sync --extra dev                                   # 建 .venv 并装依赖（含 dev）
+uv run --no-sync pre-commit install                   # 每个 clone 各装一次；Git 钩子不会随仓库传播
 uv run --no-sync python backend/scripts/gen_data.py    # 合成数据，固定种子 → 逐位可复现
-uv run --no-sync python -m pytest -q --cov             # 119 个用例 + 覆盖率门禁 70%
+uv run --no-sync python -m pytest -q -m "not slow" --cov # 120 passed；PostgreSQL 慢测默认跳过
 docker compose up -d db cache                          # 只起 PostgreSQL + Redis
+uv run --no-sync python -m alembic -c backend/alembic.ini upgrade head
+uv run --no-sync python backend/scripts/seed_db.py      # 固定主键，重复执行行数不变
 uv run --no-sync python backend/scripts/run_api.py     # 后端热重载，不装容器也能跑
 ```
 
@@ -41,7 +44,8 @@ curl http://127.0.0.1:8000/healthz
 # {"status":"ok","version":"0.1.0","environment":"development","llm_provider":"template"}
 ```
 
-装了 make 的话，上面四步分别是 `make venv` / `make data` / `make cov` / `make infra` + `make dev-api`，
+装了 make 的话，对应命令是 `make venv` / `make data` / `make cov` / `make infra` /
+`make migrate` / `make seed` / `make dev-api`，
 一条 `make ci` 跑完全部质量门禁。`docs/09-部署与复现手册.md` 是这套流程的完整版，含失败排查。
 
 ## 三条复现路线
@@ -51,10 +55,10 @@ curl http://127.0.0.1:8000/healthz
 | 路线 | 适用场景 | 怎么做 |
 | --- | --- | --- |
 | A 官方镜像 | 能直连 Docker Hub 或已配好镜像加速 | `make infra` 即可 |
-| B CNB 制品库 | 拉官方镜像慢/被 DNS 投毒 | `.env` 里设 `PG_IMAGE`/`REDIS_IMAGE`/`BACKEND_IMAGE`/`FRONTEND_IMAGE` |
+| B CNB 制品库（待 W2 验证） | 拉官方镜像慢/被 DNS 投毒 | `.env` 里设 `PG_IMAGE`/`REDIS_IMAGE`/`BACKEND_IMAGE`/`FRONTEND_IMAGE` |
 | C 完全离线 | 答辩现场无网 | `make offline-load && make offline-up`，镜像 tar.gz 在 `deploy/images/`（sha256 校验后 `docker load`） |
 
-路线 C 的 tar 包 **不进 Git**（216 MB，仓库是公开的），只提交 `MANIFEST.txt` 与 `tarballs.sha256`，
+路线 C 的 tar 包 **不进 Git**（约 235 MiB，仓库是公开的），只提交 `MANIFEST.txt` 与 `tarballs.sha256`，
 tar 本体放 CNB 制品/Release 附件。
 
 ## 目录地图
@@ -65,8 +69,9 @@ backend/src/ktrack/engine/   算法层：bkt / mastery / recommend / dataset / e
                                由 tests/test_engine_purity.py 用 AST 扫描强制
 backend/src/ktrack/api/      路由与请求校验
 backend/src/ktrack/services/ LLM Provider 三档实现
-backend/src/ktrack/db/       ORM 基座（数据模型 W1 起逐表补齐）
-backend/scripts/             gen_data / eval / bench_replay / profile_replay / load_images
+backend/src/ktrack/db/       14 张 ORM 表、会话基座、幂等演示种子
+backend/migrations/          Alembic 环境与版本化迁移
+backend/scripts/             seed_db / gen_data / eval / bench_replay / profile_replay / load_images
 frontend/                    Vue 3 + Element Plus + ECharts
 deploy/                      initdb SQL、离线镜像包
 docs/                        11 份交付文档 + artifacts（评测表、敏感性表、性能图、剖析报告）
@@ -80,7 +85,8 @@ load-tests/                  JMeter 三个场景的计划与验收阈值
 make ci     # ruff + black + mypy + pylint + pytest --cov
 ```
 
-当前状态（W0 骨架）：ruff/black/mypy 全清，pylint 10.00/10，pytest 119 passed，覆盖率 96.65%。
+W1 于 2026-10-26 复测：ruff/black/mypy 全清，pylint 10.00/10，非慢速测试 120 passed、覆盖率 97.55%；
+PostgreSQL 迁移与幂等种子慢测另有 1 passed。原始验证命令见 `docs/09` 的 4.2/4.6。
 
 可复现的核心结论，一条命令重跑：
 
@@ -93,7 +99,8 @@ make bench    # 序列重放 朴素双层循环 vs 向量化：5.1x / 11.5x / 17
 
 ## 演示数据说明
 
-W0 骨架还没有登录与账号体系（M1 才建 `users` 表），所以现在的"演示用户"就是
+W1 已建立 `users` / `user_roles` 表与三条演示账号种子，但登录接口仍待 M1 实现；因此当前页面里的
+"演示用户"仍是
 `data/attempts.csv` 里的 **学生下标 0 / 1 / 2**——同一份固定种子数据里三种典型轨迹
 （快学型 / 慢热型 / 高遗忘型）。等 M1 的注册登录后，`docs/10-用户手册.md` 会给出对应的
 三个可登录账号，本节的下标示例同时保留，因为它是所有截图的数据来源。

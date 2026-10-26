@@ -31,7 +31,7 @@ main:
         - name: 测试与覆盖率门禁
           script: |
             export PATH="$HOME/.local/bin:$PATH"
-            uv run --no-sync python -m pytest --cov --cov-report=term-missing -q
+            uv run --no-sync python -m pytest -m "not slow" --cov --cov-report=term-missing -q
         - name: 评测可复现性
           script: |
             export PATH="$HOME/.local/bin:$PATH"

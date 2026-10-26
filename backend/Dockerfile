@@ -15,6 +15,9 @@ COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY src /app/src
+COPY alembic.ini /app/alembic.ini
+COPY migrations /app/migrations
+COPY scripts/seed_db.py /app/scripts/seed_db.py
 
 # 容器内不以 root 跑应用
 RUN useradd --create-home --uid 10001 ktrack

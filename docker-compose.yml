@@ -2,7 +2,7 @@ name: ktrack
 
 # 镜像地址全部走变量，一套 compose 同时服务三种复现路径：
 #   路线A 联网：不加 .env → 用官方名（需本机已配 registry 加速器）
-#   路线B 境内：REGISTRY=cnb.cool/sdu-ktrack → 只碰 CNB，不碰 Docker Hub
+#   路线B 境内：镜像指向 docker.cnb.cool/sdu-ktrack/ktrack/* → 只碰 CNB，不碰 Docker Hub
 #   路线C 离线：make offline-up 先 docker load deploy/images/*.tar.gz → 变量指向已加载的本地名
 services:
   db:
@@ -40,7 +40,7 @@ services:
   api:
     build:
       context: ./backend
-    image: ${BACKEND_IMAGE:-cnb.cool/sdu-ktrack/ktrack-backend:dev}
+    image: ${BACKEND_IMAGE:-docker.cnb.cool/sdu-ktrack/ktrack/backend:dev}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -63,7 +63,7 @@ services:
   web:
     build:
       context: ./frontend
-    image: ${FRONTEND_IMAGE:-cnb.cool/sdu-ktrack/ktrack-frontend:dev}
+    image: ${FRONTEND_IMAGE:-docker.cnb.cool/sdu-ktrack/ktrack/frontend:dev}
     restart: unless-stopped
     depends_on:
       - api
