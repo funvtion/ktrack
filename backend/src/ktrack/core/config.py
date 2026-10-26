@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     secret_key: str = "change-me-in-prod-at-least-32-bytes"
     access_token_expire_minutes: int = 120
+    refresh_token_expire_days: int = 7
 
     database_url: str = "postgresql+asyncpg://ktrack:ktrack_dev_only@127.0.0.1:5432/ktrack"
     test_database_url: str = (

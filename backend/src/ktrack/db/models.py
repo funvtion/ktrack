@@ -27,6 +27,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -207,7 +208,9 @@ class Question(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     correct_answer: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     difficulty: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft")
-    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    # 注意：必须用 false() 而非字符串 "false"——SQLite 下字符串 "false" 为 truthy，
+    # Boolean 读回会变成 True，导致新题目被误判为已删除（W2 修复的 SQLite 兼容问题）。
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
 
 class Attempt(UUIDPrimaryKeyMixin, Base):
@@ -332,3 +335,31 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class Test(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """W2 由成员 A（M3）经新迁移加入：组卷语义冻结后的试卷聚合。"""
+
+    __tablename__ = "tests"
+
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    teacher_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    total_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    question_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="draft")
+
+
+class TestQuestion(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "test_questions"
+    __table_args__ = (UniqueConstraint("test_id", "question_id", name="uq_test_question"),)
+
+    test_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("tests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    question_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    score: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

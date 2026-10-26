@@ -1,0 +1,332 @@
+"""M1 认证与班级 API 测试（适配组长 W1 基线：UUID 主键 + seed 演示数据）。
+
+SQLite 内存库 + seed_database（demo 用户/课程/班级/知识点）+ 内存黑名单。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+
+import httpx
+from pytest_asyncio import fixture as async_fixture
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from ktrack.core.security import get_blacklist
+from ktrack.db import Base, get_session
+from ktrack.db.models import User
+from ktrack.db.seed import (
+    CLASS_ID,
+    COURSE_ID,
+    DEMO_PASSWORD,
+    STUDENT_ID,
+    TEACHER_ID,
+    seed_database,
+)
+from ktrack.main import app
+
+PASSWORD = "Passw0rd!"
+
+
+class InMemoryBlacklist:
+    def __init__(self) -> None:
+        self._items: set[str] = set()
+
+    async def add(self, jti: str, _ttl_seconds: int) -> None:
+        self._items.add(jti)
+
+    async def contains(self, jti: str) -> bool:
+        return jti in self._items
+
+
+@async_fixture
+async def client() -> AsyncIterator[httpx.AsyncClient]:
+    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        await seed_database(session)
+    blacklist = InMemoryBlacklist()
+
+    async def override_session() -> AsyncIterator:
+        async with factory() as session:
+            yield session
+
+    async def override_blacklist() -> InMemoryBlacklist:
+        return blacklist
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_blacklist] = override_blacklist
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+async def _login(client: httpx.AsyncClient, username: str, password: str = DEMO_PASSWORD) -> dict:
+    resp = await client.post(
+        "/api/v1/auth/login", json={"username": username, "password": password}
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _auth(tokens: dict) -> dict[str, str]:
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+async def _register(client: httpx.AsyncClient, username: str = "newuser01") -> dict:
+    resp = await client.post(
+        "/api/v1/auth/register",
+        json={"username": username, "password": PASSWORD, "display_name": "新学生"},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+class TestRegister:
+    async def test_register_defaults_to_student(self, client: httpx.AsyncClient) -> None:
+        body = await _register(client)
+        assert body["username"] == "newuser01"
+        assert body["roles"] == ["student"]
+        assert "password_hash" not in body
+
+    async def test_register_duplicate_username_409(self, client: httpx.AsyncClient) -> None:
+        await _register(client, "dupuser")
+        resp = await client.post(
+            "/api/v1/auth/register",
+            json={"username": "dupuser", "password": PASSWORD, "display_name": "重复"},
+        )
+        assert resp.status_code == 409
+
+    async def test_register_short_password_422(self, client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            "/api/v1/auth/register",
+            json={"username": "weakpass", "password": "123", "display_name": "弱口令"},
+        )
+        assert resp.status_code == 422
+
+
+class TestLogin:
+    async def test_login_seed_teacher_ok(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        assert tokens["access_token"]
+        assert tokens["refresh_token"]
+        assert tokens["token_type"] == "bearer"
+
+    async def test_login_wrong_password_401(self, client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            "/api/v1/auth/login", json={"username": "teacher_demo", "password": "WrongPass1"}
+        )
+        assert resp.status_code == 401
+
+    async def test_login_unknown_user_same_401(self, client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            "/api/v1/auth/login", json={"username": "no_such_user", "password": "WrongPass1"}
+        )
+        assert resp.status_code == 401
+        assert resp.json()["detail"] == "invalid credentials"  # 防枚举：与密码错同文案
+
+    async def test_login_inactive_user_401(self, client: httpx.AsyncClient) -> None:
+        # 禁用 student_demo 后登录必须失败；用例结束恢复，避免污染后续用例
+        session_gen = app.dependency_overrides[get_session]()
+        session = await anext(session_gen)
+        try:
+            user = await session.get(User, STUDENT_ID)
+            assert user is not None
+            user.is_active = False
+            await session.commit()
+            resp = await client.post(
+                "/api/v1/auth/login", json={"username": "student_demo", "password": DEMO_PASSWORD}
+            )
+            assert resp.status_code == 401
+        finally:
+            user = await session.get(User, STUDENT_ID)
+            user.is_active = True
+            await session.commit()
+            await session_gen.aclose()
+
+
+class TestLogoutRefresh:
+    async def test_logout_revokes_access_token(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.post("/api/v1/auth/logout", headers=_auth(tokens))
+        assert resp.status_code == 204
+        resp = await client.get("/api/v1/users/me", headers=_auth(tokens))
+        assert resp.status_code == 401
+
+    async def test_refresh_issues_new_pair(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["access_token"]
+        assert body["refresh_token"]
+
+    async def test_access_token_cannot_refresh_401(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": tokens["access_token"]}
+        )
+        assert resp.status_code == 401
+
+    async def test_refresh_without_token_401(self, client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": "garbage.token.here"}
+        )
+        assert resp.status_code == 401
+
+
+class TestMeAndRoles:
+    async def test_me_returns_roles_and_classes(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.get("/api/v1/users/me", headers=_auth(tokens))
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["username"] == "student_demo"
+        assert body["roles"] == ["student"]
+        assert any(item["id"] == str(CLASS_ID) for item in body["classes"])
+
+    async def test_me_requires_auth_401(self, client: httpx.AsyncClient) -> None:
+        resp = await client.get("/api/v1/users/me")
+        assert resp.status_code == 401
+
+    async def test_assign_role_by_admin(self, client: httpx.AsyncClient) -> None:
+        admin_tokens = await _login(client, "admin_demo")
+        resp = await client.put(
+            f"/api/v1/users/{STUDENT_ID}/role",
+            json={"role": "teacher"},
+            headers=_auth(admin_tokens),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["roles"] == ["teacher"]
+
+    async def test_assign_role_forbidden_for_student(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.put(
+            f"/api/v1/users/{STUDENT_ID}/role", json={"role": "admin"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 403
+
+
+class TestClasses:
+    async def test_teacher_creates_class(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        resp = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "适配测试班"},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 201
+        body = resp.json()
+        assert body["name"] == "适配测试班"
+        assert body["teacher_id"] == str(TEACHER_ID)
+
+    async def test_create_class_unknown_course_422(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        resp = await client.post(
+            "/api/v1/classes",
+            json={"course_id": "99999999-0000-0000-0000-000000000000", "name": "坏课程"},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 422
+
+    async def test_create_class_duplicate_name_409(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        payload = {"course_id": str(COURSE_ID), "name": "演示 1 班"}  # seed 已有同名
+        resp = await client.post("/api/v1/classes", json=payload, headers=_auth(tokens))
+        assert resp.status_code == 409
+
+    async def test_student_cannot_create_class_403(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "学生班"},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 403
+
+
+class TestInviteAndJoin:
+    async def test_teacher_generates_invite_code(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        resp = await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(tokens))
+        assert resp.status_code == 201
+        body = resp.json()
+        assert len(body["code"]) == 6
+        assert body["is_active"] is True
+
+    async def test_student_cannot_generate_code_403(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(tokens))
+        assert resp.status_code == 403
+
+    async def test_join_class_with_seed_code(self, client: httpx.AsyncClient) -> None:
+        await _register(client, "joinuser")
+        tokens = await _login(client, "joinuser", PASSWORD)
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": "KT2026"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 200
+        assert resp.json()["joined"] is True
+
+    async def test_join_duplicate_409(self, client: httpx.AsyncClient) -> None:
+        # student_demo 已在 seed 班级里
+        tokens = await _login(client, "student_demo")
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": "KT2026"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 409
+
+    async def test_join_invalid_code_400(self, client: httpx.AsyncClient) -> None:
+        await _register(client, "badcodeuser")
+        tokens = await _login(client, "badcodeuser", PASSWORD)
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": "XXXXXX"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 400
+
+    async def test_remove_member_by_teacher(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        resp = await client.delete(
+            f"/api/v1/classes/{CLASS_ID}/members/{STUDENT_ID}", headers=_auth(tokens)
+        )
+        assert resp.status_code == 204
+
+    async def test_remove_member_not_teacher_403(self, client: httpx.AsyncClient) -> None:
+        # 新教师不属于 seed 班级
+        await _register(client, "otherteacher")
+        await _login(client, "otherteacher", PASSWORD)
+        admin_tokens = await _login(client, "admin_demo")
+        resp = await client.put(
+            f"/api/v1/users/{TEACHER_ID}/role",
+            json={"role": "teacher"},
+            headers=_auth(admin_tokens),
+        )
+        assert resp.status_code == 200
+        tokens = await _login(client, "otherteacher", PASSWORD)
+        resp = await client.delete(
+            f"/api/v1/classes/{CLASS_ID}/members/{STUDENT_ID}", headers=_auth(tokens)
+        )
+        assert resp.status_code == 403
+
+    async def test_revoke_code_then_join_fails(self, client: httpx.AsyncClient) -> None:
+        teacher = await _login(client, "teacher_demo")
+        created = (
+            await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(teacher))
+        ).json()
+        resp = await client.delete(
+            f"/api/v1/invite-codes/{created['code']}", headers=_auth(teacher)
+        )
+        assert resp.status_code == 200
+        assert resp.json()["is_active"] is False
+        await _register(client, "revokeuser")
+        tokens = await _login(client, "revokeuser", PASSWORD)
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": created["code"]}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 400
