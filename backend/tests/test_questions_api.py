@@ -369,3 +369,244 @@ class TestStats:
             headers=headers,
         )
         assert resp.status_code == 404
+
+
+class TestReviewRegressions:
+    """组长评审 14 项修复的回归测试（P1-1/5、P2-6/7/8/9/10/11/12）。"""
+
+    async def test_student_list_hides_answer_and_draft(self, client: httpx.AsyncClient) -> None:
+        # P1-1：学生视角不含 correct_answer 字段，且看不到草稿题
+        teacher = await _teacher(client)
+        created = (await _create(client, teacher, code="Q-DRAFT-1", qtype="fill_blank")).json()
+        assert created["status"] == "draft"
+        student = await _student(client)
+        resp = await client.get("/api/v1/questions", headers=student)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert all("correct_answer" not in item for item in body["items"])
+        assert all(item["id"] != created["id"] for item in body["items"])
+        assert all(item["status"] == "published" for item in body["items"])
+
+    async def test_publish_flow_makes_question_visible_and_drawable(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        # P1-5：draft → published 后学生可见且可被组卷抽到
+        teacher = await _teacher(client)
+        q = (
+            await _create(
+                client, teacher, code="Q-PUB-1", qtype="fill_blank", kp=KP_LINEAR, difficulty=1
+            )
+        ).json()
+        # 发布前：组卷抽不到（LINEAR 下 seed 只有 1 道 diff=1，配额 2 不满足 → 0 与冲突原因）
+        resp = await client.post(
+            "/api/v1/tests/generate",
+            json={
+                "knowledge_point_id": str(KP_LINEAR),
+                "difficulty_quotas": [{"difficulty": 1, "count": 2}],
+            },
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        assert resp.json()["total_count"] == 0
+        assert resp.json()["conflict_reason"] is not None
+        # 发布
+        resp = await client.patch(
+            f"/api/v1/questions/{q['id']}/status", json={"status": "published"}, headers=teacher
+        )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "published"
+        # 学生可见
+        student = await _student(client)
+        resp = await client.get("/api/v1/questions", headers=student)
+        assert any(item["id"] == q["id"] for item in resp.json()["items"])
+        # 组卷可抽到
+        resp = await client.post(
+            "/api/v1/tests/generate",
+            json={
+                "knowledge_point_id": str(KP_LINEAR),
+                "difficulty_quotas": [{"difficulty": 1, "count": 2}],
+            },
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        assert resp.json()["total_count"] == 2
+
+    async def test_retire_is_terminal_and_cannot_publish(self, client: httpx.AsyncClient) -> None:
+        # P1-5：停用（retired）为终态，不可再发布
+        teacher = await _teacher(client)
+        q = (
+            await _create(client, teacher, code="Q-RET-1", qtype="fill_blank", kp=KP_LINEAR)
+        ).json()
+        resp = await client.patch(
+            f"/api/v1/questions/{q['id']}/status", json={"status": "retired"}, headers=teacher
+        )
+        assert resp.status_code == 200
+        resp = await client.patch(
+            f"/api/v1/questions/{q['id']}/status", json={"status": "published"}, headers=teacher
+        )
+        assert resp.status_code == 409
+
+    async def test_knowledge_point_must_belong_to_course(self, client: httpx.AsyncClient) -> None:
+        # P2-6：跨课程知识点关联 → 422
+        teacher = await _teacher(client)
+        session_gen = app.dependency_overrides[get_session]()
+        session = await anext(session_gen)
+        other_course_id = UUID("20000000-0000-0000-0000-000000000099")
+        other_kp_id = UUID("40000000-0000-0000-0000-000000000099")
+        try:
+            from ktrack.db.models import Course, KnowledgePoint
+
+            session.add(
+                Course(
+                    id=other_course_id,
+                    code="MATH-OTHER",
+                    name="其他课程",
+                    semester="2026-fall",
+                    owner_id=UUID("10000000-0000-0000-0000-000000000002"),
+                )
+            )
+            session.add(
+                KnowledgePoint(
+                    id=other_kp_id,
+                    course_id=other_course_id,
+                    parent_id=None,
+                    code="KP-OTHER",
+                    name="其他知识点",
+                    description="",
+                    sort_order=1,
+                )
+            )
+            await session.commit()
+        finally:
+            await session_gen.aclose()
+        resp = await _create(client, teacher, code="Q-XKP", kp=other_kp_id)
+        assert resp.status_code == 422
+        assert "knowledge point" in resp.json()["detail"]
+
+    async def test_update_to_taken_code_409(self, client: httpx.AsyncClient) -> None:
+        # P2-7：更新时撞上他人编码 → 409（且排除自身）
+        teacher = await _teacher(client)
+        await _create(client, teacher, code="Q-TAKEN")
+        mine = (await _create(client, teacher, code="Q-MINE")).json()
+        resp = await client.put(
+            f"/api/v1/questions/{mine['id']}",
+            json=_payload(code="Q-TAKEN", kp=KP_LINEAR),
+            headers=teacher,
+        )
+        assert resp.status_code == 409
+        # 保留自身编码更新不报冲突
+        resp = await client.put(
+            f"/api/v1/questions/{mine['id']}",
+            json=_payload(code="Q-MINE", kp=KP_QUAD, stem="自身编码可更新"),
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+
+    async def test_soft_deleted_code_not_reusable(self, client: httpx.AsyncClient) -> None:
+        # P2-7：软删后编码仍占用（查重含软删记录，与 DB 唯一约束一致）
+        teacher = await _teacher(client)
+        q = (await _create(client, teacher, code="Q-SOFTDEL")).json()
+        await client.delete(f"/api/v1/questions/{q['id']}", headers=teacher)
+        resp = await _create(client, teacher, code="Q-SOFTDEL")
+        assert resp.status_code == 409
+
+    async def test_csv_unknown_type_is_row_error(self, client: httpx.AsyncClient) -> None:
+        # P2-8：未知题型 → 行级错误（不再 500），前后合法行照常导入
+        teacher = await _teacher(client)
+        csv_text = (
+            "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
+            "single_choice,Q-CSV-OK2,合法行,LINEAR,A|B,A,2\r\n"
+            "essay,Q-CSV-BADTYPE,未知题型行,LINEAR,,答案,2\r\n"
+            "fill_blank,Q-CSV-OK3,后置合法行,QUAD,,答案,2\r\n"
+        )
+        resp = await client.post(
+            "/api/v1/questions/import",
+            data={"course_id": str(COURSE_ID)},
+            files={"file": ("q.csv", csv_text.encode("utf-8"), "text/csv")},
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["created"] == 2
+        assert [e["row"] for e in body["errors"]] == [3]
+        assert "未知题型" in body["errors"][0]["error"]
+
+    async def test_csv_missing_cell_is_row_error(self, client: httpx.AsyncClient) -> None:
+        # P2-9：缺字段行 → 行级错误（不再 500）
+        teacher = await _teacher(client)
+        csv_text = (
+            "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
+            "single_choice,Q-CSV-GAP,缺字段行,LINEAR,A|B,,2\r\n"
+        )
+        resp = await client.post(
+            "/api/v1/questions/import",
+            data={"course_id": str(COURSE_ID)},
+            files={"file": ("q.csv", csv_text.encode("utf-8"), "text/csv")},
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["created"] == 0
+        assert len(body["errors"]) == 1
+        assert "必填列缺失" in body["errors"][0]["error"]
+
+    async def test_multiple_choice_non_string_element_422(self, client: httpx.AsyncClient) -> None:
+        # P2-10：多选元素为 dict/list 时不再触发 set() TypeError → 500
+        teacher = await _teacher(client)
+        resp = await _create(
+            client,
+            teacher,
+            code="Q-MCBAD",
+            qtype="multiple_choice",
+            options={"choices": ["A", {"x": 1}]},
+            answer={"choices": ["A"]},
+        )
+        assert resp.status_code == 422
+
+    async def test_invalid_uuid_path_422(self, client: httpx.AsyncClient) -> None:
+        # P2-11：非法 UUID 路径参数 → 422（不再 500）
+        teacher = await _teacher(client)
+        for method in ("put", "patch", "delete"):
+            if method == "put":
+                resp = await client.put(
+                    "/api/v1/questions/not-a-uuid",
+                    json=_payload(code="Q-X"),
+                    headers=teacher,
+                )
+            elif method == "patch":
+                resp = await client.patch(
+                    "/api/v1/questions/not-a-uuid/status",
+                    json={"status": "published"},
+                    headers=teacher,
+                )
+            else:
+                resp = await client.delete("/api/v1/questions/not-a-uuid", headers=teacher)
+            assert resp.status_code == 422, method
+
+    async def test_delete_question_with_attempt_reference_409(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        # P2-12：已被作答引用的题目不可删除 → 409
+        teacher = await _teacher(client)
+        q = (await _create(client, teacher, code="Q-ATT", qtype="fill_blank")).json()
+        session_gen = app.dependency_overrides[get_session]()
+        session = await anext(session_gen)
+        try:
+            from ktrack.db.models import Attempt
+
+            session.add(
+                Attempt(
+                    user_id=UUID("10000000-0000-0000-0000-000000000001"),
+                    question_id=UUID(q["id"]),
+                    idempotency_key="review-probe-1",
+                    answer={"text": "x"},
+                    is_correct=True,
+                    score=1,
+                )
+            )
+            await session.commit()
+        finally:
+            await session_gen.aclose()
+        resp = await client.delete(f"/api/v1/questions/{q['id']}", headers=teacher)
+        assert resp.status_code == 409
+        assert "attempt" in resp.json()["detail"]

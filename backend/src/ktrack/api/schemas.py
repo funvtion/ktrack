@@ -103,6 +103,7 @@ class ClassOut(BaseModel):
     course_id: UUID
     teacher_id: UUID
     name: str
+    invite_code: str  # REQ-M1-005：建班即生成初始邀请码（评审 P2-13）
 
 
 class JoinClassIn(BaseModel):
@@ -143,6 +144,8 @@ class QuestionUpdateIn(BaseModel):
 
 
 class QuestionOut(BaseModel):
+    """教师视角：包含正确答案与全部状态。"""
+
     id: UUID
     course_id: UUID
     knowledge_point_id: UUID
@@ -156,11 +159,39 @@ class QuestionOut(BaseModel):
     created_at: str
 
 
+class StudentQuestionOut(BaseModel):
+    """学生视角：不含答案；服务端保证只返回已发布题（评审 P1-1）。"""
+
+    id: UUID
+    course_id: UUID
+    knowledge_point_id: UUID
+    code: str
+    question_type: str
+    stem: str
+    options: dict | None
+    difficulty: int
+    status: str
+    created_at: str
+
+
 class QuestionListOut(BaseModel):
     items: list[QuestionOut]
     total: int
     page: int
     page_size: int
+
+
+class StudentQuestionListOut(BaseModel):
+    items: list[StudentQuestionOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class QuestionStatusIn(BaseModel):
+    """题目状态转换：draft→published（发布）、draft/published→retired（停用）。"""
+
+    status: str = Field(pattern=r"^(published|retired)$")
 
 
 class DifficultyQuota(BaseModel):

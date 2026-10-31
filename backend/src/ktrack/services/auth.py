@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.config import get_settings
 from ..core.security import (
     BlacklistUnavailableError,
     TokenBlacklist,
@@ -25,6 +26,7 @@ from ..core.security import (
     create_refresh_token,
     decode_token,
     hash_password,
+    load_active_user,
     verify_password,
 )
 from ..db.models import (
@@ -104,50 +106,43 @@ async def login_user(session: AsyncSession, *, username: str, password: str) -> 
     if user is None or not user.is_active or not verify_password(password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
     roles = await _user_roles(session, user.id)
+    # sid：access/refresh 共享的会话 ID，登出时一并撤销（评审 P1-4）
+    sid = str(uuid4())
     return {
-        "access_token": create_access_token(user.id, roles),
-        "refresh_token": create_refresh_token(user.id, roles),
+        "access_token": create_access_token(user.id, roles, sid),
+        "refresh_token": create_refresh_token(user.id, roles, sid),
         "token_type": "bearer",
     }
 
 
 async def logout_user(blacklist: TokenBlacklist, *, token: str) -> None:
+    """撤销整个登录会话：拉黑 sid，原 access 与原 refresh 一并失效。"""
     try:
         payload = decode_token(token, "access")
     except TokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    jti = payload.get("jti")
-    exp = payload.get("exp")
-    if not isinstance(jti, str) or not isinstance(exp, int):
+    sid = payload.get("sid")
+    if not isinstance(sid, str):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
-    ttl = max(exp - int(_now().timestamp()), 1)
+    # TTL 覆盖 refresh 生命周期，保证登出后 refresh 无法再续签
+    ttl = get_settings().refresh_token_expire_days * 24 * 60 * 60
     try:
-        await blacklist.add(jti, ttl)
+        await blacklist.add(sid, ttl)
     except BlacklistUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="blacklist unavailable"
         ) from exc
 
 
-async def refresh_tokens(*, refresh_token: str) -> dict:
-    try:
-        payload = decode_token(refresh_token, "refresh")
-    except TokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    sub = payload.get("sub")
-    roles_raw = payload.get("roles")
-    if not isinstance(sub, str) or not isinstance(roles_raw, list):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
-    try:
-        user_id = UUID(sub)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid subject"
-        ) from exc
-    roles = [r for r in roles_raw if isinstance(r, str)]
+async def refresh_tokens(
+    *, refresh_token: str, session: AsyncSession, blacklist: TokenBlacklist
+) -> dict:
+    """刷新令牌对：校验会话未撤销、用户仍启用，角色以数据库实时值为准（评审 P1-2/P1-3）。"""
+    user, sid, roles = await load_active_user(session, blacklist, refresh_token, "refresh")
+    # 同会话续签：保持 sid 不变
     return {
-        "access_token": create_access_token(user_id, roles),
-        "refresh_token": create_refresh_token(user_id, roles),
+        "access_token": create_access_token(user.id, roles, sid),
+        "refresh_token": create_refresh_token(user.id, roles, sid),
         "token_type": "bearer",
     }
 
@@ -179,6 +174,32 @@ async def assign_role(session: AsyncSession, *, target_user_id: UUID, role: str)
 # ---------------------------------------------------------------- 班级
 
 
+def _generate_invite_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+async def _issue_invite(session: AsyncSession, class_id: UUID) -> InviteCode:
+    """为班级生成有效邀请码（7 天）；返回 InviteCode 实体，由调用方负责提交。"""
+    for _ in range(10):
+        code = _generate_invite_code()
+        exists = await session.get(InviteCode, code)
+        if exists is None:
+            break
+    else:  # pragma: no cover - 6 位字母表碰撞 10 次概率可忽略
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="code generation failed"
+        )
+    invite = InviteCode(
+        code=code,
+        class_id=class_id,
+        expires_at=_now() + timedelta(days=_INVITE_CODE_TTL_DAYS),
+        is_active=True,
+    )
+    session.add(invite)
+    return invite
+
+
 async def create_class(
     session: AsyncSession, *, teacher_id: UUID, course_id: UUID, name: str
 ) -> dict:
@@ -196,18 +217,17 @@ async def create_class(
         )
     group = ClassGroup(course_id=course_id, teacher_id=teacher_id, name=name)
     session.add(group)
+    await session.flush()
+    # REQ-M1-005：建班同一事务生成初始邀请码（评审 P2-13）
+    invite = await _issue_invite(session, group.id)
     await session.commit()
     return {
         "id": group.id,
         "course_id": group.course_id,
         "teacher_id": group.teacher_id,
         "name": group.name,
+        "invite_code": invite.code,
     }
-
-
-def _generate_invite_code() -> str:
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 async def create_invite_code(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> dict:
@@ -216,22 +236,7 @@ async def create_invite_code(session: AsyncSession, *, class_id: UUID, teacher_i
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
     if group.teacher_id != teacher_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
-    for _ in range(10):
-        code = _generate_invite_code()
-        exists = await session.get(InviteCode, code)
-        if exists is None:
-            break
-    else:  # pragma: no cover - 6 位字母表碰撞 10 次概率可忽略
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="code generation failed"
-        )
-    invite = InviteCode(
-        code=code,
-        class_id=class_id,
-        expires_at=_now() + timedelta(days=_INVITE_CODE_TTL_DAYS),
-        is_active=True,
-    )
-    session.add(invite)
+    invite = await _issue_invite(session, class_id)
     await session.commit()
     return {
         "code": invite.code,

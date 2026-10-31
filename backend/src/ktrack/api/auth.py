@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from uuid import UUID
-
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import (
@@ -17,16 +15,10 @@ from ..core.security import (
 )
 from ..db import get_session
 from ..services import auth as auth_service
+from .common import parse_uuid
 from .schemas import LoginIn, RefreshIn, RegisterIn, RoleAssignIn, TokenPairOut, UserOut
 
 router = APIRouter()
-
-
-def _uuid(value: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="invalid uuid") from exc
 
 
 @router.post(
@@ -69,8 +61,16 @@ async def logout(
 
 
 @router.post("/auth/refresh", response_model=TokenPairOut, summary="刷新令牌对")
-async def refresh(payload: RefreshIn) -> TokenPairOut:
-    return TokenPairOut(**await auth_service.refresh_tokens(refresh_token=payload.refresh_token))
+async def refresh(
+    payload: RefreshIn,
+    session: AsyncSession = Depends(get_session),
+    blacklist: TokenBlacklist = Depends(get_blacklist),
+) -> TokenPairOut:
+    return TokenPairOut(
+        **await auth_service.refresh_tokens(
+            refresh_token=payload.refresh_token, session=session, blacklist=blacklist
+        )
+    )
 
 
 @router.get("/users/me", response_model=UserOut, summary="当前用户信息")
@@ -88,5 +88,7 @@ async def assign_role(
     session: AsyncSession = Depends(get_session),
     _admin: CurrentUser = Depends(require_roles("admin")),
 ) -> UserOut:
-    data = await auth_service.assign_role(session, target_user_id=_uuid(user_id), role=payload.role)
+    data = await auth_service.assign_role(
+        session, target_user_id=parse_uuid(user_id), role=payload.role
+    )
     return UserOut(**data)

@@ -17,9 +17,11 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import (
+    Attempt,
     Course,
     KnowledgePoint,
     Question,
@@ -32,8 +34,8 @@ from ..db.models import (
 _PUBLISHED = QuestionStatus.PUBLISHED.value
 
 
-def _question_out(q: Question) -> dict:
-    return {
+def _question_out(q: Question, *, include_answer: bool = True) -> dict:
+    out = {
         "id": q.id,
         "course_id": q.course_id,
         "knowledge_point_id": q.knowledge_point_id,
@@ -41,25 +43,36 @@ def _question_out(q: Question) -> dict:
         "question_type": q.question_type,
         "stem": q.stem,
         "options": q.options,
-        "correct_answer": q.correct_answer,
         "difficulty": q.difficulty,
         "status": q.status,
         "created_at": q.created_at.isoformat(),
     }
+    if include_answer:
+        out["correct_answer"] = q.correct_answer
+    return out
 
 
 # ---------------------------------------------------------------- 答案一致性校验
 
 
 def validate_answer(question_type: str, options: dict | None, correct_answer: dict) -> None:
-    """答案与选项一致性校验，不合法抛 422。"""
+    """答案与选项一致性校验，不合法抛 422。
+
+    元素必须是字符串：避免合法 JSON（如 dict/list 元素）触发 set() 比较 TypeError → 500（评审 P2-10）。
+    """
     if question_type == QuestionType.SINGLE_CHOICE.value:
         choices = (options or {}).get("choices")
         choice = (correct_answer or {}).get("choice")
-        if not isinstance(choices, list) or not choices or choice not in choices:
+        if (
+            not isinstance(choices, list)
+            or not choices
+            or not all(isinstance(c, str) for c in choices)
+            or not isinstance(choice, str)
+            or choice not in choices
+        ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="single_choice: correct_answer.choice 必须是 options.choices 之一",
+                detail="single_choice: choices 必须是字符串列表，correct_answer.choice 必须是其中之一",
             )
     elif question_type == QuestionType.MULTIPLE_CHOICE.value:
         choices = (options or {}).get("choices")
@@ -67,10 +80,22 @@ def validate_answer(question_type: str, options: dict | None, correct_answer: di
         if (
             not isinstance(choices, list)
             or not choices
-            or not isinstance(answers, list)
-            or not answers
-            or not set(answers) <= set(choices)
+            or not all(isinstance(c, str) for c in choices)
         ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="multiple_choice: choices 必须是字符串列表",
+            )
+        if (
+            not isinstance(answers, list)
+            or not answers
+            or not all(isinstance(a, str) for a in answers)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="multiple_choice: correct_answer.choices 必须是字符串列表",
+            )
+        if not set(answers) <= set(choices):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="multiple_choice: correct_answer.choices 必须是 options.choices 的非空子集",
@@ -115,6 +140,69 @@ async def _require_course(session: AsyncSession, course_id: UUID) -> Course:
     return course
 
 
+async def _ensure_kp_in_course(
+    session: AsyncSession, course_id: UUID, knowledge_point_id: UUID
+) -> KnowledgePoint:
+    """知识点必须属于题目所在课程（评审 P2-6）。"""
+    kp = await _require_kp(session, knowledge_point_id)
+    if kp.course_id != course_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="knowledge point does not belong to the course",
+        )
+    return kp
+
+
+async def _ensure_code_available(
+    session: AsyncSession, *, course_id: UUID, code: str, exclude_id: UUID | None = None
+) -> None:
+    """编码唯一：查重包含软删记录（与数据库唯一约束一致，软删后编码不可复用，评审 P2-7）。"""
+    stmt = select(Question.id).where(Question.course_id == course_id, Question.code == code)
+    if exclude_id is not None:
+        stmt = stmt.where(Question.id != exclude_id)
+    dup = await session.scalar(stmt)
+    if dup is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+        )
+
+
+async def _insert_question(
+    session: AsyncSession,
+    *,
+    course_id: UUID,
+    knowledge_point_id: UUID,
+    code: str,
+    question_type: str,
+    stem: str,
+    options: dict | None,
+    correct_answer: dict,
+    difficulty: int,
+    created_by: UUID,
+    status_: str,
+) -> Question:
+    """公共写入路径（CRUD 与 CSV 共用）；只 add+flush，由调用方控制提交/回滚。"""
+    await _require_course(session, course_id)
+    await _ensure_kp_in_course(session, course_id, knowledge_point_id)
+    validate_answer(question_type, options, correct_answer)
+    await _ensure_code_available(session, course_id=course_id, code=code)
+    q = Question(
+        course_id=course_id,
+        knowledge_point_id=knowledge_point_id,
+        created_by=created_by,
+        code=code,
+        question_type=question_type,
+        stem=stem,
+        options=options,
+        correct_answer=correct_answer,
+        difficulty=difficulty,
+        status=status_,
+    )
+    session.add(q)
+    await session.flush()
+    return q
+
+
 # ---------------------------------------------------------------- 题目 CRUD
 
 
@@ -131,32 +219,26 @@ async def create_question(
     difficulty: int,
     created_by: UUID,
 ) -> dict:
-    await _require_course(session, course_id)
-    await _require_kp(session, knowledge_point_id)
-    validate_answer(question_type, options, correct_answer)
-    dup = await session.scalar(
-        select(Question.id).where(
-            Question.course_id == course_id, Question.code == code, Question.is_deleted.is_(False)
-        )
-    )
-    if dup is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
-        )
-    q = Question(
+    q = await _insert_question(
+        session,
         course_id=course_id,
         knowledge_point_id=knowledge_point_id,
-        created_by=created_by,
         code=code,
         question_type=question_type,
         stem=stem,
         options=options,
         correct_answer=correct_answer,
         difficulty=difficulty,
-        status=QuestionStatus.DRAFT.value,
+        created_by=created_by,
+        status_=QuestionStatus.DRAFT.value,
     )
-    session.add(q)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:  # 并发下的唯一键冲突兜底 → 409
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+        ) from exc
     fresh = await _get_question(session, q.id)
     return _question_out(fresh)
 
@@ -174,8 +256,9 @@ async def update_question(
     difficulty: int,
 ) -> dict:
     q = await _get_question(session, question_id)
-    await _require_kp(session, knowledge_point_id)
+    await _ensure_kp_in_course(session, q.course_id, knowledge_point_id)
     validate_answer(question_type, options, correct_answer)
+    await _ensure_code_available(session, course_id=q.course_id, code=code, exclude_id=q.id)
     q.knowledge_point_id = knowledge_point_id
     q.code = code
     q.question_type = question_type
@@ -183,6 +266,41 @@ async def update_question(
     q.options = options
     q.correct_answer = correct_answer
     q.difficulty = difficulty
+    try:
+        await session.commit()
+    except IntegrityError as exc:  # 并发唯一键冲突兜底 → 409
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+        ) from exc
+    fresh = await _get_question(session, question_id)
+    return _question_out(fresh)
+
+
+async def set_question_status(session: AsyncSession, *, question_id: UUID, status_: str) -> dict:
+    """题目状态转换（评审 P1-5）：
+    - draft → published（发布，可被组卷抽取）
+    - draft/published → retired（停用）
+    retired 不可再发布（保持终态）。
+    """
+    q = await _get_question(session, question_id)
+    if status_ == QuestionStatus.PUBLISHED.value:
+        if q.status != QuestionStatus.DRAFT.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"cannot publish question in status {q.status}",
+            )
+        q.status = QuestionStatus.PUBLISHED.value
+    elif status_ == QuestionStatus.RETIRED.value:
+        if q.status == QuestionStatus.RETIRED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="question already retired"
+            )
+        q.status = QuestionStatus.RETIRED.value
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid target status"
+        )
     await session.commit()
     fresh = await _get_question(session, question_id)
     return _question_out(fresh)
@@ -199,8 +317,13 @@ async def list_questions(
     status_: str | None,
     page: int,
     page_size: int,
+    include_answer: bool = True,
+    force_published: bool = False,
 ) -> dict:
+    """学生视角（force_published=True）强制只返回已发布题，且不返回答案（评审 P1-1）。"""
     stmt = select(Question).where(Question.is_deleted.is_(False))
+    if force_published:
+        stmt = stmt.where(Question.status == _PUBLISHED)
     if course_id is not None:
         stmt = stmt.where(Question.course_id == course_id)
     if knowledge_point_id is not None:
@@ -211,14 +334,14 @@ async def list_questions(
         stmt = stmt.where(Question.question_type == question_type)
     if code:
         stmt = stmt.where(Question.code.contains(code))
-    if status_ is not None:
+    if status_ is not None and not force_published:
         stmt = stmt.where(Question.status == status_)
     total = await session.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = await session.scalars(
         stmt.order_by(Question.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
     )
     return {
-        "items": [_question_out(q) for q in rows],
+        "items": [_question_out(q, include_answer=include_answer) for q in rows],
         "total": total or 0,
         "page": page,
         "page_size": page_size,
@@ -226,7 +349,7 @@ async def list_questions(
 
 
 async def delete_question(session: AsyncSession, *, question_id: UUID) -> None:
-    """软删：is_deleted=true + status=retired；被试卷引用返回 409（REQ-M3-006）。"""
+    """软删：is_deleted=true + status=retired；被试卷或作答引用返回 409（REQ-M3-006，评审 P2-12）。"""
     q = await _get_question(session, question_id)
     ref = await session.scalar(
         select(TestQuestion.id).where(TestQuestion.question_id == question_id).limit(1)
@@ -234,6 +357,13 @@ async def delete_question(session: AsyncSession, *, question_id: UUID) -> None:
     if ref is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="question referenced by a test"
+        )
+    attempt_ref = await session.scalar(
+        select(Attempt.id).where(Attempt.question_id == question_id).limit(1)
+    )
+    if attempt_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="question referenced by an attempt"
         )
     q.is_deleted = True
     q.status = QuestionStatus.RETIRED.value
@@ -405,6 +535,22 @@ def _split(value: str, sep: str) -> list[str]:
     return [part.strip() for part in value.split(sep) if part.strip()]
 
 
+def _cell(row: dict, name: str) -> str:
+    """DictReader 缺失单元格返回 None，统一归一为空串（评审 P2-9）。"""
+    value = row.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+_VALID_QTYPES = frozenset(
+    {
+        QuestionType.SINGLE_CHOICE.value,
+        QuestionType.MULTIPLE_CHOICE.value,
+        QuestionType.TRUE_FALSE.value,
+        QuestionType.FILL_BLANK.value,
+    }
+)
+
+
 # CSV 导入逐行校验分支较多；每行独立收集错误，保持单函数便于事务控制
 # pylint: disable=too-many-branches,too-many-statements
 async def import_questions_csv(
@@ -414,7 +560,10 @@ async def import_questions_csv(
     course_id: UUID,
     created_by: UUID,
 ) -> dict:
-    """逐行导入：知识点按 (course_id, code) 映射；非法行记录行级错误不中断。"""
+    """逐行导入：知识点按 (course_id, code) 映射；非法行记录行级错误不中断。
+
+    每行在独立 savepoint 内写入：坏行回滚不影响前后合法行（评审 P2-8/P2-9）。
+    """
     try:
         text = content.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))
@@ -430,11 +579,7 @@ async def import_questions_csv(
         ) from exc
 
     await _require_course(session, course_id)
-    codes = {
-        row.get("knowledge_point_code", "").strip()
-        for row in rows
-        if row.get("knowledge_point_code", "").strip()
-    }
+    codes = {_cell(row, "knowledge_point_code") for row in rows} - {""}
     kp_map: dict[str, UUID] = {}
     if codes:
         found = await session.execute(
@@ -450,25 +595,30 @@ async def import_questions_csv(
     errors: list[dict] = []
     for index, row in enumerate(rows, start=2):  # 行号从 2 起（表头占 1）
         try:
-            qtype = row.get("question_type", "").strip()
-            code = row.get("code", "").strip()
-            stem = row.get("stem", "").strip()
-            difficulty = int(row.get("difficulty", "").strip())
-            kp_code = row.get("knowledge_point_code", "").strip()
-            raw_answer = row.get("correct_answer", "").strip()
+            qtype = _cell(row, "question_type")
+            code = _cell(row, "code")
+            stem = _cell(row, "stem")
+            kp_code = _cell(row, "knowledge_point_code")
+            raw_answer = _cell(row, "correct_answer")
             if not qtype or not code or not stem or not raw_answer or not kp_code:
                 raise ValueError(
                     "必填列缺失（question_type/code/stem/knowledge_point_code/correct_answer）"
                 )
-            if difficulty not in range(1, 6):
+            if qtype not in _VALID_QTYPES:
+                raise ValueError(
+                    f"未知题型: {qtype}（仅支持 single_choice/multiple_choice/true_false/fill_blank）"
+                )
+            raw_difficulty = _cell(row, "difficulty")
+            if not raw_difficulty.isdigit() or int(raw_difficulty) not in range(1, 6):
                 raise ValueError("difficulty 必须在 1-5")
+            difficulty = int(raw_difficulty)
             if kp_code not in kp_map:
                 raise ValueError(f"知识点编码不存在: {kp_code}")
             if qtype in (
                 QuestionType.SINGLE_CHOICE.value,
                 QuestionType.MULTIPLE_CHOICE.value,
             ):
-                choices = _split(row.get("options", ""), "|") or None
+                choices = _split(_cell(row, "options"), "|") or None
                 options = {"choices": choices} if choices else None
             else:
                 options = None
@@ -483,20 +633,27 @@ async def import_questions_csv(
             else:
                 correct_answer = {"text": raw_answer}
             validate_answer(qtype, options, correct_answer)
-            await create_question(
-                session,
-                course_id=course_id,
-                knowledge_point_id=kp_map[kp_code],
-                code=code,
-                question_type=qtype,
-                stem=stem,
-                options=options,
-                correct_answer=correct_answer,
-                difficulty=difficulty,
-                created_by=created_by,
-            )
+            try:
+                async with session.begin_nested():
+                    await _insert_question(
+                        session,
+                        course_id=course_id,
+                        knowledge_point_id=kp_map[kp_code],
+                        code=code,
+                        question_type=qtype,
+                        stem=stem,
+                        options=options,
+                        correct_answer=correct_answer,
+                        difficulty=difficulty,
+                        created_by=created_by,
+                        status_=QuestionStatus.DRAFT.value,
+                    )
+            except IntegrityError as exc:
+                # begin_nested 已回滚本行 savepoint，外层事务不受影响
+                raise ValueError("题目编码在该课程已存在") from exc
             created += 1
         except (ValueError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
             errors.append({"row": index, "error": detail})
+    await session.commit()
     return {"total": len(rows), "created": created, "errors": errors}

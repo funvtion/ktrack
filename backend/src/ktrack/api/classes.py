@@ -1,25 +1,17 @@
-"""/api/v1 班级与邀请码路由（M1）。"""
+﻿"""/api/v1 班级与邀请码路由（M1）。"""
 
 from __future__ import annotations
 
-from uuid import UUID
-
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, get_current_user, require_roles
 from ..db import get_session
 from ..services import auth as auth_service
+from .common import parse_uuid
 from .schemas import ClassCreateIn, ClassOut, InviteCodeOut, JoinClassIn
 
 router = APIRouter()
-
-
-def _uuid(value: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="invalid uuid") from exc
 
 
 @router.post(
@@ -60,7 +52,10 @@ async def remove_member(
     teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> None:
     await auth_service.remove_member(
-        session, class_id=_uuid(class_id), member_id=_uuid(member_id), actor_id=teacher.user_id
+        session,
+        class_id=parse_uuid(class_id),
+        member_id=parse_uuid(member_id),
+        actor_id=teacher.user_id,
     )
 
 
@@ -76,7 +71,7 @@ async def create_invite_code(
     teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> InviteCodeOut:
     data = await auth_service.create_invite_code(
-        session, class_id=_uuid(class_id), teacher_id=teacher.user_id
+        session, class_id=parse_uuid(class_id), teacher_id=teacher.user_id
     )
     return InviteCodeOut(**data)
 

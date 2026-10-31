@@ -330,3 +330,86 @@ class TestInviteAndJoin:
             "/api/v1/classes/join", json={"code": created["code"]}, headers=_auth(tokens)
         )
         assert resp.status_code == 400
+
+
+class TestReviewRegressions:
+    """组长评审 14 项修复的回归测试（P1-2/3/4、P2-13）。"""
+
+    async def test_logout_revokes_refresh_token(self, client: httpx.AsyncClient) -> None:
+        # P1-4：登出撤销整个会话，原 refresh 不能再续签
+        tokens = await _login(client, "student_demo")
+        resp = await client.post("/api/v1/auth/logout", headers=_auth(tokens))
+        assert resp.status_code == 204
+        resp = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+        )
+        assert resp.status_code == 401
+
+    async def test_demoted_teacher_old_token_immediately_403(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        # P1-2：教师被降级后，旧令牌立即失去教师权限（鉴权重查数据库角色）
+        teacher_tokens = await _login(client, "teacher_demo")
+        admin_tokens = await _login(client, "admin_demo")
+        resp = await client.put(
+            f"/api/v1/users/{TEACHER_ID}/role",
+            json={"role": "student"},
+            headers=_auth(admin_tokens),
+        )
+        assert resp.status_code == 200
+        resp = await client.post(
+            "/api/v1/questions",
+            json={
+                "course_id": str(COURSE_ID),
+                "knowledge_point_id": "40000000-0000-0000-0000-000000000001",
+                "code": "Q-DEMOTED",
+                "question_type": "fill_blank",
+                "stem": "降级后应 403",
+                "options": None,
+                "correct_answer": {"text": "x"},
+                "difficulty": 1,
+            },
+            headers=_auth(teacher_tokens),
+        )
+        assert resp.status_code == 403
+
+    async def test_disabled_user_old_token_immediately_401(self, client: httpx.AsyncClient) -> None:
+        # P1-3：账号被禁用后，旧令牌访问与刷新均立即失败
+        tokens = await _login(client, "teacher_demo")
+        session_gen = app.dependency_overrides[get_session]()
+        session = await anext(session_gen)
+        try:
+            user = await session.get(User, TEACHER_ID)
+            assert user is not None
+            user.is_active = False
+            await session.commit()
+            resp = await client.get("/api/v1/users/me", headers=_auth(tokens))
+            assert resp.status_code == 401
+            resp = await client.post(
+                "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+            )
+            assert resp.status_code == 401
+        finally:
+            user = await session.get(User, TEACHER_ID)
+            user.is_active = True
+            await session.commit()
+            await session_gen.aclose()
+
+    async def test_create_class_returns_invite_code(self, client: httpx.AsyncClient) -> None:
+        # P2-13：建班同一事务生成初始邀请码，学生可用该码入班
+        teacher = await _login(client, "teacher_demo")
+        resp = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "评审回归班"},
+            headers=_auth(teacher),
+        )
+        assert resp.status_code == 201
+        body = resp.json()
+        assert len(body["invite_code"]) == 6
+        await _register(client, "invitejoin")
+        student = await _login(client, "invitejoin", PASSWORD)
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": body["invite_code"]}, headers=_auth(student)
+        )
+        assert resp.status_code == 200
+        assert resp.json()["joined"] is True
