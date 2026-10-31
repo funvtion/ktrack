@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from uuid import UUID
 
 import httpx
+import pytest
 from pytest_asyncio import fixture as async_fixture
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -22,6 +23,7 @@ from ktrack.db.seed import (
     seed_database,
 )
 from ktrack.main import app
+from ktrack.services import questions as q_service
 
 # 知识点固定 ID（seed 定义）
 KP_ALG = UUID("40000000-0000-0000-0000-000000000001")
@@ -610,3 +612,97 @@ class TestReviewRegressions:
         resp = await client.delete(f"/api/v1/questions/{q['id']}", headers=teacher)
         assert resp.status_code == 409
         assert "attempt" in resp.json()["detail"]
+
+
+class TestMr5ReviewRegressions:
+    """MR #5 复审 2 项 P2 + 1 项建议的回归测试。"""
+
+    async def test_flush_unique_conflict_returns_409(
+        self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 复审第 1 项：预查询通过后 flush() 触发唯一键冲突 → 409（不再 500）
+        teacher = await _teacher(client)
+        await _create(client, teacher, code="Q-FLUSH")
+
+        async def _blind(*_args: object, **_kwargs: object) -> None:
+            # 模拟并发窗口：假装查不到，让数据库约束兜底
+            return None
+
+        monkeypatch.setattr(q_service, "_ensure_code_available", _blind)
+        resp = await _create(client, teacher, code="Q-FLUSH")
+        assert resp.status_code == 409, resp.text
+        # 冲突后事务回滚，数据库仍只有一条该编码的题
+        resp = await client.get("/api/v1/questions?code=Q-FLUSH", headers=teacher)
+        assert resp.json()["total"] == 1
+
+    async def test_csv_code_40_chars_ok(self, client: httpx.AsyncClient) -> None:
+        # 复审第 2 项验收 1：40 字符编码可导入
+        teacher = await _teacher(client)
+        code40 = "Q" + "x" * 39
+        csv_text = (
+            "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
+            f"fill_blank,{code40},40字符编码题,LINEAR,,答案,2\r\n"
+        )
+        resp = await client.post(
+            "/api/v1/questions/import",
+            data={"course_id": str(COURSE_ID)},
+            files={"file": ("q.csv", csv_text.encode("utf-8"), "text/csv")},
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["created"] == 1, body
+
+    async def test_csv_code_41_chars_is_row_error(self, client: httpx.AsyncClient) -> None:
+        # 复审第 2 项验收 2：41 字符编码 → 行级错误，不写入
+        teacher = await _teacher(client)
+        code41 = "Q" + "x" * 40
+        csv_text = (
+            "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
+            f"fill_blank,{code41},41字符编码题,LINEAR,,答案,2\r\n"
+        )
+        resp = await client.post(
+            "/api/v1/questions/import",
+            data={"course_id": str(COURSE_ID)},
+            files={"file": ("q.csv", csv_text.encode("utf-8"), "text/csv")},
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["created"] == 0
+        assert [e["row"] for e in body["errors"]] == [2]
+        assert "字段校验失败" in body["errors"][0]["error"]
+
+    async def test_csv_mixed_rows_with_long_code(self, client: httpx.AsyncClient) -> None:
+        # 复审第 2 项验收 3：合法行 → 超长行 → 合法行，两条合法行成功且行号准确
+        teacher = await _teacher(client)
+        code41 = "Q" + "y" * 40
+        csv_text = (
+            "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
+            "fill_blank,Q-MR5-A,合法行A,LINEAR,,答案A,2\r\n"
+            f"fill_blank,{code41},超长编码行,LINEAR,,答案B,2\r\n"
+            "fill_blank,Q-MR5-C,合法行C,QUAD,,答案C,2\r\n"
+        )
+        resp = await client.post(
+            "/api/v1/questions/import",
+            data={"course_id": str(COURSE_ID)},
+            files={"file": ("q.csv", csv_text.encode("utf-8"), "text/csv")},
+            headers=teacher,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 3
+        assert body["created"] == 2
+        assert [e["row"] for e in body["errors"]] == [3]
+        # 两条合法行确实落库
+        resp = await client.get("/api/v1/questions?code=Q-MR5-A", headers=teacher)
+        assert resp.json()["total"] == 1
+        resp = await client.get("/api/v1/questions?code=Q-MR5-C", headers=teacher)
+        assert resp.json()["total"] == 1
+
+    async def test_rest_api_rejects_code_over_40(self, client: httpx.AsyncClient) -> None:
+        # 复审第 2 项验收 4：普通创建接口与 CSV 对编码长度约束一致（422）
+        teacher = await _teacher(client)
+        code41 = "Q" + "z" * 40
+        resp = await _create(client, teacher, code=code41)
+        assert resp.status_code == 422, resp.text

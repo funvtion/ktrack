@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Annotated, Protocol
 from uuid import UUID, uuid4
 
@@ -129,12 +131,23 @@ class RedisTokenBlacklist:
         except Exception as exc:  # noqa: BLE001
             raise BlacklistUnavailableError("token blacklist unavailable") from exc
 
+    async def aclose(self) -> None:
+        """显式释放 Redis 客户端连接（组长复审第 3 项：应用退出时调用）。"""
+        # 关闭阶段的连接错误不影响退出流程
+        with suppress(Exception):  # noqa: BLE001
+            await self._client.aclose()
+
 
 # ---------------------------------------------------------------- 黑名单依赖（可被测试 override）
 
 
+@lru_cache(maxsize=1)
 def get_blacklist() -> TokenBlacklist:
-    """进程级单例；测试通过 dependency_overrides 替换为内存实现。"""
+    """进程级单例：整个进程只创建一个 Redis 客户端（组长复审第 3 项）。
+
+    生命周期与 FastAPI 应用一致——应用退出时由 main 的 shutdown 钩子调用
+    RedisTokenBlacklist.aclose() 关闭。测试通过 dependency_overrides 替换为内存实现。
+    """
     return RedisTokenBlacklist(get_settings().redis_url)
 
 

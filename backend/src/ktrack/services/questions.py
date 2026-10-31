@@ -16,10 +16,12 @@ import io
 from uuid import UUID
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..api.schemas import QuestionIn
 from ..db.models import (
     Attempt,
     Course,
@@ -206,6 +208,18 @@ async def _insert_question(
 # ---------------------------------------------------------------- 题目 CRUD
 
 
+def _is_unique_violation(exc: IntegrityError) -> bool:
+    """区分唯一键冲突与其他完整性错误（组长复审第 1 项：只把编码重复转 409）。
+
+    - SQLite：错误信息含 "UNIQUE constraint failed"
+    - PostgreSQL：UniqueViolation 消息含 "duplicate key ... unique constraint"
+    """
+    message = str(exc.orig)
+    if "UNIQUE constraint failed" in message:
+        return True
+    return "duplicate key" in message and "unique constraint" in message
+
+
 async def create_question(
     session: AsyncSession,
     *,
@@ -219,25 +233,30 @@ async def create_question(
     difficulty: int,
     created_by: UUID,
 ) -> dict:
-    q = await _insert_question(
-        session,
-        course_id=course_id,
-        knowledge_point_id=knowledge_point_id,
-        code=code,
-        question_type=question_type,
-        stem=stem,
-        options=options,
-        correct_answer=correct_answer,
-        difficulty=difficulty,
-        created_by=created_by,
-        status_=QuestionStatus.DRAFT.value,
-    )
+    # flush() 就可能在并发下触发唯一键冲突，必须与 commit 同处一个异常范围
     try:
+        q = await _insert_question(
+            session,
+            course_id=course_id,
+            knowledge_point_id=knowledge_point_id,
+            code=code,
+            question_type=question_type,
+            stem=stem,
+            options=options,
+            correct_answer=correct_answer,
+            difficulty=difficulty,
+            created_by=created_by,
+            status_=QuestionStatus.DRAFT.value,
+        )
         await session.commit()
-    except IntegrityError as exc:  # 并发下的唯一键冲突兜底 → 409
+    except IntegrityError as exc:
         await session.rollback()
+        if _is_unique_violation(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+            ) from exc
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="database integrity error"
         ) from exc
     fresh = await _get_question(session, q.id)
     return _question_out(fresh)
@@ -268,10 +287,14 @@ async def update_question(
     q.difficulty = difficulty
     try:
         await session.commit()
-    except IntegrityError as exc:  # 并发唯一键冲突兜底 → 409
+    except IntegrityError as exc:
         await session.rollback()
+        if _is_unique_violation(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+            ) from exc
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="question code taken in course"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="database integrity error"
         ) from exc
     fresh = await _get_question(session, question_id)
     return _question_out(fresh)
@@ -541,6 +564,13 @@ def _cell(row: dict, name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _format_schema_error(exc: ValidationError) -> str:
+    """把 Pydantic 校验错误转成带字段名的行级错误（组长复审第 2 项）。"""
+    first = exc.errors()[0]
+    loc = ".".join(str(part) for part in first["loc"])
+    return f"字段校验失败：{loc} {first['msg']}"
+
+
 _VALID_QTYPES = frozenset(
     {
         QuestionType.SINGLE_CHOICE.value,
@@ -633,24 +663,37 @@ async def import_questions_csv(
             else:
                 correct_answer = {"text": raw_answer}
             validate_answer(qtype, options, correct_answer)
+            # 组长复审第 2 项：CSV 与普通创建接口共用同一 schema 校验，
+            # 避免导入可写入、普通接口却保存不了的数据（如超长编码）。
+            try:
+                payload = QuestionIn.model_validate(
+                    {
+                        "course_id": str(course_id),
+                        "knowledge_point_id": str(kp_map[kp_code]),
+                        "code": code,
+                        "question_type": qtype,
+                        "stem": stem,
+                        "options": options,
+                        "correct_answer": correct_answer,
+                        "difficulty": difficulty,
+                    }
+                )
+            except ValidationError as exc:
+                raise ValueError(_format_schema_error(exc)) from exc
             try:
                 async with session.begin_nested():
                     await _insert_question(
                         session,
-                        course_id=course_id,
-                        knowledge_point_id=kp_map[kp_code],
-                        code=code,
-                        question_type=qtype,
-                        stem=stem,
-                        options=options,
-                        correct_answer=correct_answer,
-                        difficulty=difficulty,
+                        **payload.model_dump(),
                         created_by=created_by,
                         status_=QuestionStatus.DRAFT.value,
                     )
             except IntegrityError as exc:
-                # begin_nested 已回滚本行 savepoint，外层事务不受影响
-                raise ValueError("题目编码在该课程已存在") from exc
+                # begin_nested 已回滚本行 savepoint，外层事务不受影响；
+                # 只把唯一键冲突报为编码重复，其他完整性错误如实上报（组长复审第 1 项）
+                if _is_unique_violation(exc):
+                    raise ValueError("题目编码在该课程已存在") from exc
+                raise ValueError("数据库完整性错误") from exc
             created += 1
         except (ValueError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
