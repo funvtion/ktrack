@@ -1,0 +1,304 @@
+# pylint: disable=not-callable
+
+"""M1 认证与班级业务编排（适配组长 W1 模型：UUID 主键、无 ORM relationship）。
+
+- 口令：bcrypt（72 字节上限），login 不区分「用户不存在/密码错/禁用」防枚举。
+- 角色：UserRole 显式查询（组长模型未定义 relationship）。
+- 登出：jti 进黑名单；Redis 不可用抛 BlacklistUnavailableError → 503。
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException, status
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..core.config import get_settings
+from ..core.security import (
+    BlacklistUnavailableError,
+    TokenBlacklist,
+    TokenError,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    load_active_user,
+    verify_password,
+)
+from ..db.models import (
+    ClassGroup,
+    ClassMember,
+    Course,
+    InviteCode,
+    RoleName,
+    User,
+    UserRole,
+)
+
+_INVITE_CODE_TTL_DAYS = 7
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _as_utc(value: datetime) -> datetime:
+    """SQLite 不保存时区，DateTime(timezone=True) 读回 naive；统一按 UTC 解释。"""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+async def _user_roles(session: AsyncSession, user_id: UUID) -> list[str]:
+    rows = await session.scalars(select(UserRole.role).where(UserRole.user_id == user_id))
+    return list(rows)
+
+
+async def _get_user(session: AsyncSession, user_id: UUID) -> User | None:
+    return await session.get(User, user_id)
+
+
+async def _user_out(session: AsyncSession, user: User) -> dict:
+    roles = await _user_roles(session, user.id)
+    class_rows = await session.execute(
+        select(ClassGroup.id, ClassGroup.name)
+        .join(ClassMember, ClassMember.class_id == ClassGroup.id)
+        .where(ClassMember.user_id == user.id)
+    )
+    classes = [{"id": str(cid), "name": name} for cid, name in class_rows]
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "roles": roles,
+        "classes": classes,
+    }
+
+
+# ---------------------------------------------------------------- 注册 / 登录 / 登出 / 刷新
+
+
+async def register_user(
+    session: AsyncSession, *, username: str, password: str, display_name: str
+) -> dict:
+    exists = await session.scalar(select(User.id).where(User.username == username))
+    if exists is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="username taken")
+    user = User(
+        username=username,
+        password_hash=hash_password(password),
+        display_name=display_name,
+        is_active=True,
+    )
+    session.add(user)
+    await session.flush()
+    session.add(UserRole(user_id=user.id, role=RoleName.STUDENT.value))  # 契约待确认：默认 student
+    await session.commit()
+    fresh = await _get_user(session, user.id)
+    assert fresh is not None
+    return await _user_out(session, fresh)
+
+
+async def login_user(session: AsyncSession, *, username: str, password: str) -> dict:
+    user = await session.scalar(select(User).where(User.username == username))
+    if user is None or not user.is_active or not verify_password(password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
+    roles = await _user_roles(session, user.id)
+    # sid：access/refresh 共享的会话 ID，登出时一并撤销（评审 P1-4）
+    sid = str(uuid4())
+    return {
+        "access_token": create_access_token(user.id, roles, sid),
+        "refresh_token": create_refresh_token(user.id, roles, sid),
+        "token_type": "bearer",
+    }
+
+
+async def logout_user(blacklist: TokenBlacklist, *, token: str) -> None:
+    """撤销整个登录会话：拉黑 sid，原 access 与原 refresh 一并失效。"""
+    try:
+        payload = decode_token(token, "access")
+    except TokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    sid = payload.get("sid")
+    if not isinstance(sid, str):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
+    # TTL 覆盖 refresh 生命周期，保证登出后 refresh 无法再续签
+    ttl = get_settings().refresh_token_expire_days * 24 * 60 * 60
+    try:
+        await blacklist.add(sid, ttl)
+    except BlacklistUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="blacklist unavailable"
+        ) from exc
+
+
+async def refresh_tokens(
+    *, refresh_token: str, session: AsyncSession, blacklist: TokenBlacklist
+) -> dict:
+    """刷新令牌对：校验会话未撤销、用户仍启用，角色以数据库实时值为准（评审 P1-2/P1-3）。"""
+    user, sid, roles = await load_active_user(session, blacklist, refresh_token, "refresh")
+    # 同会话续签：保持 sid 不变
+    return {
+        "access_token": create_access_token(user.id, roles, sid),
+        "refresh_token": create_refresh_token(user.id, roles, sid),
+        "token_type": "bearer",
+    }
+
+
+# ---------------------------------------------------------------- 用户信息 / 角色
+
+
+async def get_me(session: AsyncSession, *, user_id: UUID) -> dict:
+    user = await _get_user(session, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="user inactive or missing"
+        )
+    return await _user_out(session, user)
+
+
+async def assign_role(session: AsyncSession, *, target_user_id: UUID, role: str) -> dict:
+    target = await _get_user(session, target_user_id)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="user not found")
+    await session.execute(delete(UserRole).where(UserRole.user_id == target_user_id))
+    session.add(UserRole(user_id=target_user_id, role=role))
+    await session.commit()
+    fresh = await _get_user(session, target_user_id)
+    assert fresh is not None
+    return await _user_out(session, fresh)
+
+
+# ---------------------------------------------------------------- 班级
+
+
+def _generate_invite_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
+async def _issue_invite(session: AsyncSession, class_id: UUID) -> InviteCode:
+    """为班级生成有效邀请码（7 天）；返回 InviteCode 实体，由调用方负责提交。"""
+    for _ in range(10):
+        code = _generate_invite_code()
+        exists = await session.get(InviteCode, code)
+        if exists is None:
+            break
+    else:  # pragma: no cover - 6 位字母表碰撞 10 次概率可忽略
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="code generation failed"
+        )
+    invite = InviteCode(
+        code=code,
+        class_id=class_id,
+        expires_at=_now() + timedelta(days=_INVITE_CODE_TTL_DAYS),
+        is_active=True,
+    )
+    session.add(invite)
+    return invite
+
+
+async def create_class(
+    session: AsyncSession, *, teacher_id: UUID, course_id: UUID, name: str
+) -> dict:
+    course = await session.get(Course, course_id)
+    if course is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="course not found"
+        )
+    existing = await session.scalar(
+        select(ClassGroup.id).where(ClassGroup.course_id == course_id, ClassGroup.name == name)
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="class name taken in course"
+        )
+    group = ClassGroup(course_id=course_id, teacher_id=teacher_id, name=name)
+    session.add(group)
+    await session.flush()
+    # REQ-M1-005：建班同一事务生成初始邀请码（评审 P2-13）
+    invite = await _issue_invite(session, group.id)
+    await session.commit()
+    return {
+        "id": group.id,
+        "course_id": group.course_id,
+        "teacher_id": group.teacher_id,
+        "name": group.name,
+        "invite_code": invite.code,
+    }
+
+
+async def create_invite_code(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> dict:
+    group = await session.get(ClassGroup, class_id)
+    if group is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
+    if group.teacher_id != teacher_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
+    invite = await _issue_invite(session, class_id)
+    await session.commit()
+    return {
+        "code": invite.code,
+        "class_id": invite.class_id,
+        "expires_at": invite.expires_at.isoformat(),
+        "is_active": invite.is_active,
+    }
+
+
+async def join_class(session: AsyncSession, *, code: str, user_id: UUID) -> dict:
+    invite = await session.get(InviteCode, code)
+    if invite is None or not invite.is_active or _as_utc(invite.expires_at) < _now():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
+        )
+    existing = await session.scalar(
+        select(ClassMember.user_id).where(
+            ClassMember.class_id == invite.class_id, ClassMember.user_id == user_id
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="already in class")
+    session.add(ClassMember(class_id=invite.class_id, user_id=user_id))
+    await session.commit()
+    return {"class_id": str(invite.class_id), "joined": True}
+
+
+async def remove_member(
+    session: AsyncSession, *, class_id: UUID, member_id: UUID, actor_id: UUID
+) -> None:
+    group = await session.get(ClassGroup, class_id)
+    if group is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
+    if group.teacher_id != actor_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
+    exists = await session.scalar(
+        select(ClassMember.user_id).where(
+            ClassMember.class_id == class_id, ClassMember.user_id == member_id
+        )
+    )
+    if exists is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="member not found")
+    await session.execute(
+        delete(ClassMember).where(
+            ClassMember.class_id == class_id, ClassMember.user_id == member_id
+        )
+    )
+    await session.commit()
+
+
+async def revoke_invite_code(session: AsyncSession, *, code: str, teacher_id: UUID) -> dict:
+    invite = await session.get(InviteCode, code)
+    if invite is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="invite code not found")
+    group = await session.get(ClassGroup, invite.class_id)
+    if group is None or group.teacher_id != teacher_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
+    invite.is_active = False
+    await session.commit()
+    return {
+        "code": invite.code,
+        "class_id": invite.class_id,
+        "expires_at": invite.expires_at.isoformat(),
+        "is_active": invite.is_active,
+    }

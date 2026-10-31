@@ -5,12 +5,30 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__
 from .api import v1
 from .core.config import get_settings
+from .core.security import RedisTokenBlacklist, get_blacklist
+
+
+@asynccontextmanager
+async def app_lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """应用生命周期：退出时关闭进程级 Redis 黑名单客户端（组长复审第 3 项）。
+
+    get_blacklist 是 lru_cache 单例，未调用过时此处创建的是惰性客户端，
+    aclose() 内部 suppress 连接错误，退出流程不受影响。
+    """
+    yield
+    blacklist = get_blacklist()
+    if isinstance(blacklist, RedisTokenBlacklist):
+        await blacklist.aclose()
+
 
 app = FastAPI(
     title="KTrack API",
@@ -18,6 +36,7 @@ app = FastAPI(
     version=__version__,
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
+    lifespan=app_lifespan,
 )
 
 app.add_middleware(

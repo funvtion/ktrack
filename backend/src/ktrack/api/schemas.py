@@ -1,9 +1,13 @@
 """接口出入参模型（Pydantic v2）。
 
 字段命名与前端 TS 类型一一对应，由 docs/04 接口清单引用。
+M1（认证/班级）与 M3（题库/组卷）schema 适配组长 W1 冻结模型（UUID 主键、
+Question 单知识点外键、options/correct_answer 为 JSON dict）。
 """
 
 from __future__ import annotations
+
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -51,3 +55,208 @@ class ReplayOut(BaseModel):
     mastery_trajectory: list[list[float]]
     final_mastery: list[float]
     next_p_correct: list[float]
+
+
+# ================================================================ M1 认证与班级
+
+
+class RegisterIn(BaseModel):
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_]+$")
+    password: str = Field(min_length=8, max_length=72)
+    display_name: str = Field(min_length=1, max_length=80)
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class TokenPairOut(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str
+
+
+class UserOut(BaseModel):
+    id: UUID
+    username: str
+    display_name: str
+    roles: list[str]
+    classes: list[dict]
+
+
+class RoleAssignIn(BaseModel):
+    role: str = Field(pattern=r"^(student|teacher|admin)$")
+
+
+class ClassCreateIn(BaseModel):
+    course_id: UUID
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ClassOut(BaseModel):
+    id: UUID
+    course_id: UUID
+    teacher_id: UUID
+    name: str
+    invite_code: str  # REQ-M1-005：建班即生成初始邀请码（评审 P2-13）
+
+
+class JoinClassIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class InviteCodeOut(BaseModel):
+    code: str
+    class_id: UUID
+    expires_at: str
+    is_active: bool
+
+
+# ================================================================ M3 题库与组卷
+
+QUESTION_TYPE_PATTERN = r"^(single_choice|multiple_choice|true_false|fill_blank)$"
+
+
+class QuestionIn(BaseModel):
+    course_id: UUID
+    knowledge_point_id: UUID
+    code: str = Field(min_length=1, max_length=40)
+    question_type: str = Field(pattern=QUESTION_TYPE_PATTERN)
+    stem: str = Field(min_length=1)
+    options: dict | None = None
+    correct_answer: dict
+    difficulty: int = Field(ge=1, le=5)
+
+
+class QuestionUpdateIn(BaseModel):
+    knowledge_point_id: UUID
+    code: str = Field(min_length=1, max_length=40)
+    question_type: str = Field(pattern=QUESTION_TYPE_PATTERN)
+    stem: str = Field(min_length=1)
+    options: dict | None = None
+    correct_answer: dict
+    difficulty: int = Field(ge=1, le=5)
+
+
+class QuestionOut(BaseModel):
+    """教师视角：包含正确答案与全部状态。"""
+
+    id: UUID
+    course_id: UUID
+    knowledge_point_id: UUID
+    code: str
+    question_type: str
+    stem: str
+    options: dict | None
+    correct_answer: dict
+    difficulty: int
+    status: str
+    created_at: str
+
+
+class StudentQuestionOut(BaseModel):
+    """学生视角：不含答案；服务端保证只返回已发布题（评审 P1-1）。"""
+
+    id: UUID
+    course_id: UUID
+    knowledge_point_id: UUID
+    code: str
+    question_type: str
+    stem: str
+    options: dict | None
+    difficulty: int
+    status: str
+    created_at: str
+
+
+class QuestionListOut(BaseModel):
+    items: list[QuestionOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class StudentQuestionListOut(BaseModel):
+    items: list[StudentQuestionOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class QuestionStatusIn(BaseModel):
+    """题目状态转换：draft→published（发布）、draft/published→retired（停用）。"""
+
+    status: str = Field(pattern=r"^(published|retired)$")
+
+
+class DifficultyQuota(BaseModel):
+    difficulty: int = Field(ge=1, le=5)
+    count: int = Field(ge=1)
+
+
+class TestGenerateIn(BaseModel):
+    knowledge_point_id: UUID
+    difficulty_quotas: list[DifficultyQuota] = Field(min_length=1)
+
+
+class GeneratedQuestionOut(BaseModel):
+    id: UUID
+    code: str
+    question_type: str
+    stem: str
+    options: dict | None
+    difficulty: int
+
+
+class TestGenerateOut(BaseModel):
+    questions: list[GeneratedQuestionOut]
+    total_count: int
+    conflict_reason: str | None = None
+
+
+class TestCreateIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    question_ids: list[UUID] = Field(min_length=1)
+    total_score: int = Field(default=100, ge=1)
+
+
+class TestQuestionOut(BaseModel):
+    id: UUID
+    question_id: UUID
+    position: int
+    score: int
+    code: str
+    question_type: str
+    stem: str
+
+
+class TestOut(BaseModel):
+    id: UUID
+    title: str
+    total_score: int
+    question_count: int
+    status: str
+    questions: list[TestQuestionOut]
+
+
+class ImportErrorRow(BaseModel):
+    row: int
+    error: str
+
+
+class ImportResultOut(BaseModel):
+    total: int
+    created: int
+    errors: list[ImportErrorRow]
+
+
+class StatsOut(BaseModel):
+    knowledge_point_id: UUID
+    knowledge_point_name: str
+    by_difficulty: dict[str, int]
+    by_type: dict[str, int]

@@ -10,9 +10,14 @@ import numpy as np
 from fastapi import APIRouter, HTTPException
 
 from ..engine.bkt import BKTParams, predict_correct, replay_matrix
+from . import auth, classes, questions, tests
 from .schemas import ReplayIn, ReplayOut
 
 router = APIRouter()
+router.include_router(auth.router)
+router.include_router(classes.router)
+router.include_router(questions.router)
+router.include_router(tests.router)
 
 
 @router.post("/analytics/replay", response_model=ReplayOut, summary="整班知识追踪重放")
