@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import get_settings
@@ -80,22 +81,74 @@ async def _user_out(session: AsyncSession, user: User) -> dict:
 # ---------------------------------------------------------------- 注册 / 登录 / 登出 / 刷新
 
 
-async def register_user(
-    session: AsyncSession, *, username: str, password: str, display_name: str
-) -> dict:
+def _is_username_conflict(exc: IntegrityError) -> bool:
+    """判断唯一冲突是否来自 users.username（全量测试 D-02）。
+
+    - PostgreSQL：约束名 uq_users_username
+    - SQLite：UNIQUE constraint failed: users.username
+    """
+    message = str(exc.orig)
+    if "uq_users_username" in message:
+        return True
+    return "users.username" in message and "UNIQUE constraint failed" in message
+
+
+def _is_class_member_conflict(exc: IntegrityError) -> bool:
+    """判断唯一冲突是否来自 class_members 复合主键（全量测试 D-03）。
+
+    - PostgreSQL：约束名 pk_class_members
+    - SQLite：UNIQUE constraint failed: class_members.class_id, class_members.user_id
+    """
+    message = str(exc.orig)
+    if "pk_class_members" in message:
+        return True
+    return "class_members" in message and "UNIQUE constraint failed" in message
+
+
+async def _ensure_username_available(session: AsyncSession, *, username: str) -> None:
+    """正常路径的重复用户名提示；并发安全由数据库唯一约束兜底（D-02）。"""
     exists = await session.scalar(select(User.id).where(User.username == username))
     if exists is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="username taken")
+
+
+async def _ensure_not_member(session: AsyncSession, *, class_id: UUID, user_id: UUID) -> None:
+    """正常路径的重复入班提示；并发安全由数据库主键兜底（D-03）。"""
+    exists = await session.scalar(
+        select(ClassMember.user_id).where(
+            ClassMember.class_id == class_id, ClassMember.user_id == user_id
+        )
+    )
+    if exists is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="already in class")
+
+
+async def register_user(
+    session: AsyncSession, *, username: str, password: str, display_name: str
+) -> dict:
+    await _ensure_username_available(session, username=username)
     user = User(
         username=username,
         password_hash=hash_password(password),
         display_name=display_name,
         is_active=True,
     )
-    session.add(user)
-    await session.flush()
-    session.add(UserRole(user_id=user.id, role=RoleName.STUDENT.value))  # 契约待确认：默认 student
-    await session.commit()
+    try:
+        session.add(user)
+        await session.flush()
+        session.add(
+            UserRole(user_id=user.id, role=RoleName.STUDENT.value)
+        )  # 契约待确认：默认 student
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        if _is_username_conflict(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="username taken"
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="database integrity error"
+        ) from exc
     fresh = await _get_user(session, user.id)
     assert fresh is not None
     return await _user_out(session, fresh)
@@ -252,15 +305,19 @@ async def join_class(session: AsyncSession, *, code: str, user_id: UUID) -> dict
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
         )
-    existing = await session.scalar(
-        select(ClassMember.user_id).where(
-            ClassMember.class_id == invite.class_id, ClassMember.user_id == user_id
-        )
-    )
-    if existing is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="already in class")
-    session.add(ClassMember(class_id=invite.class_id, user_id=user_id))
-    await session.commit()
+    await _ensure_not_member(session, class_id=invite.class_id, user_id=user_id)
+    try:
+        session.add(ClassMember(class_id=invite.class_id, user_id=user_id))
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        if _is_class_member_conflict(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="already in class"
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="database integrity error"
+        ) from exc
     return {"class_id": str(invite.class_id), "joined": True}
 
 

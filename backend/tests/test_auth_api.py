@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 import httpx
+import pytest
 from pytest_asyncio import fixture as async_fixture
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -24,6 +25,7 @@ from ktrack.db.seed import (
     seed_database,
 )
 from ktrack.main import app
+from ktrack.services import auth as auth_service
 
 PASSWORD = "Passw0rd!"
 
@@ -289,6 +291,58 @@ class TestInviteAndJoin:
             "/api/v1/classes/join", json={"code": "XXXXXX"}, headers=_auth(tokens)
         )
         assert resp.status_code == 400
+
+
+class TestFullSuiteConcurrencyRegressions:
+    """全量测试 D-02/D-03：并发窗口（预查询通过后 DB 冲突）必须转 409 而非 500。"""
+
+    async def test_concurrent_register_window_409(
+        self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 先真实注册同名用户；再让预查询“假装通过”，模拟两个并发请求都查到不存在
+        await _register(client, "ccuser")
+
+        async def _blind(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(auth_service, "_ensure_username_available", _blind)
+        resp = await client.post(
+            "/api/v1/auth/register",
+            json={"username": "ccuser", "password": PASSWORD, "display_name": "并发"},
+        )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"] == "username taken"
+        # 冲突请求回滚后不残留半成品用户
+        resp = await client.post(
+            "/api/v1/auth/login", json={"username": "ccuser", "password": PASSWORD}
+        )
+        assert resp.status_code == 200
+
+    async def test_concurrent_join_window_409(
+        self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 先让一个学生真实入班，再让重复检查“假装通过”，模拟两个并发 join
+        await _register(client, "ccjoinuser")
+        tokens = await _login(client, "ccjoinuser", PASSWORD)
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": "KT2026"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 200
+
+        async def _blind(*_args: object, **_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(auth_service, "_ensure_not_member", _blind)
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": "KT2026"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"] == "already in class"
+        # 失败方事务已回滚，后续仍可正常请求（再登录验证会话未损坏）
+        resp = await client.post(
+            "/api/v1/classes/join", json={"code": "KT2026"}, headers=_auth(tokens)
+        )
+        assert resp.status_code == 409
 
     async def test_remove_member_by_teacher(self, client: httpx.AsyncClient) -> None:
         tokens = await _login(client, "teacher_demo")
