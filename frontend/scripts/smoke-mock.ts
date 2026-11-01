@@ -4,6 +4,7 @@
  */
 
 import { handleMock } from '../src/api/mock/handlers'
+import { parseObservations } from '../src/utils/sequence'
 
 let failures = 0
 
@@ -170,6 +171,63 @@ check('CSV 导出含 BOM 与表头', typeof csv.data === 'string' && csv.data.st
 
 const joinAgain = call('POST', '/api/v1/classes/join', { code: 'KT2026' }, studentToken)
 check('重复加入班级返回 409', joinAgain.status === 409)
+
+/* ------------------------- W0 存量缺陷回归 ------------------------- */
+
+console.log('\n[序列解析：缺失项不得静默转 0]')
+const emptyInput = parseObservations('   ')
+check('空输入被拒绝', !emptyInput.ok && emptyInput.message.includes('请输入'))
+
+const hole = parseObservations('1,,0')
+check(
+  '1,,0 明确报错并定位到第 1 行第 2 项',
+  !hole.ok && hole.message.includes('第 1 行第 2 项为空'),
+  JSON.stringify(hole),
+)
+
+const illegal = parseObservations('2,1')
+check('非 0/1 被拒绝', !illegal.ok && illegal.message.includes('只允许 0'))
+
+const ragged = parseObservations('1,1,0\n1,0')
+check('行长度不一致被拒绝', !ragged.ok && ragged.message.includes('不一致'))
+
+const blankLine = parseObservations('1,1\n\n0,1')
+check('中间空行被拒绝', !blankLine.ok && blankLine.message.includes('空行'))
+
+const trailing = parseObservations('1,1,0,1\r\n0,0,1,0\r\n')
+check(
+  '尾部换行被忽略且解析出 2×4',
+  trailing.ok && trailing.sequences.length === 2 && trailing.steps === 4 && trailing.sequences[0][0] === 1,
+  JSON.stringify(trailing),
+)
+
+console.log('\n[重放端点：未登录可用，数值与 docs/09 一致]')
+const replayResponse = call('POST', '/api/v1/analytics/replay', { observations: [[1, 0], [1, 1]] })
+const replayData = replayResponse.data as {
+  n_students: number
+  n_steps: number
+  mastery_trajectory: number[][]
+  final_mastery: number[]
+  next_p_correct: number[]
+}
+check('未登录也能调用（与后端当前实现一致）', replayResponse.status === 200)
+check('轨迹行数 = 步数 + 1', replayData.mastery_trajectory.length === 3)
+check(
+  '第 0 行等于先验 0.3',
+  replayData.mastery_trajectory[0].every((value) => Math.abs(value - 0.3) < 1e-9),
+)
+check(
+  '最终掌握度与 docs/09 示例一致',
+  Math.abs(replayData.final_mastery[0] - 0.399665) < 1e-4 &&
+    Math.abs(replayData.final_mastery[1] - 0.938334) < 1e-4,
+  JSON.stringify(replayData.final_mastery),
+)
+check(
+  'next_p_correct 与 docs/09 示例一致',
+  Math.abs(replayData.next_p_correct[0] - 0.479765) < 1e-4 &&
+    Math.abs(replayData.next_p_correct[1] - 0.856834) < 1e-4,
+  JSON.stringify(replayData.next_p_correct),
+)
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
 if (failures > 0) process.exitCode = 1

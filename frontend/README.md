@@ -9,6 +9,7 @@
 | 角色 | 页面 | 覆盖需求 |
 | --- | --- | --- |
 | 通用 | 登录、注册、个人资料、403、404 | `REQ-M1-001/002/007`、`REQ-X-001` |
+| 通用 | 序列重放 `/replay`（公开页，无需登录） | `REQ-M4-005` 的联调工具，对应 `POST /analytics/replay` |
 | 学生 | 工作台、课程列表、课程详情（知识点树）、在线作答、判分结果、作答历史 | `REQ-M2-004/008`、`REQ-M4-001~007` |
 | 学生 | 错题本（筛选 / 错因归类 / 订正）、推荐练习（理由 + Provider 标志）、我的学情（曲线 / 掌握度分布 / 错因构成） | `REQ-M4-005`、`REQ-M5-001~008`、`REQ-M6-002` |
 | 教师 | 班级与邀请码（建班 / 生成 / 撤销 / 移除成员）、课程与知识点维护（树 / 前驱 / 环检测提示） | `REQ-M1-005/008`、`REQ-M2-001~008` |
@@ -51,8 +52,9 @@ npm run lint           # eslint src
   不是随手编的假结构；
 - 页面里不出现 `if (mock)` 分支，只有 `src/api/http.ts` 一处挂载 adapter；
 - 顶栏常驻 `演示数据（本地 Mock）` 标签，登录页标注演示口令，避免把演示数据当真实数据；
-- 关闭方式：`.env.development` 设 `VITE_USE_MOCK=false`，或访问 `?mock=0`；
-  生产构建 `.env.production` 默认 `false`。
+- 关闭方式：访问 `?mock=0` 立即切真实 API，或设 `VITE_USE_MOCK=false`；`?mock=1` 可强制开启。
+- 默认值按环境区分（dev 开、build 关），所以即使 `.env.production` 被 `.gitignore` 忽略，
+  镜像构建出来也不会误用演示数据——这一条是 W0 复核时补的，见第 10 节。
 
 Mock 里不是死数据：判分、BKT 更新、错题生成、幂等键去重、组卷无解、前驱成环、
 CSV 导入行级报错都是真实实现的，所以界面交互经得起现场演示。
@@ -141,7 +143,7 @@ src/
 ```powershell
 npm run lint      # eslint（vue3-essential + @typescript-eslint/recommended）
 npm run build     # vue-tsc --noEmit 严格类型检查 + vite 产物
-npm run test:mock # Mock 层业务逻辑冒烟：24 项断言
+npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：35 项断言
 ```
 
 `tsconfig.json` 开启 `strict`、`noUnusedLocals`、`noUnusedParameters`，
@@ -156,9 +158,11 @@ npm run test:mock # Mock 层业务逻辑冒烟：24 项断言
 - 提交作答判分（1 对 1 错得 10 分）、掌握度变化、错题自动生成；
 - 同一幂等键回放首次结果（不重复计分）；
 - 推荐理由与 `template` Provider；班级矩阵 6×8；
-- 学生访问管理员接口 403、管理员看板、CSV 导出 BOM、重复加入班级 409。
+- 学生访问管理员接口 403、管理员看板、CSV 导出 BOM、重复加入班级 409；
+- **序列解析回归**：空输入、`1,,0`、非 0/1、行长度不一致、中间空行全部明确拒绝，尾部换行被忽略；
+- **重放数值回归**：`[[1,0],[1,1]]` 的最终掌握度与 `next_p_correct` 与 `docs/09` 示例逐位一致。
 
-实测输出：`ALL PASS`（24/24）。
+实测输出：`ALL PASS`（35/35）。
 
 ## 9. 演示账号
 
@@ -169,3 +173,29 @@ npm run test:mock # Mock 层业务逻辑冒烟：24 项断言
 | 管理员 | `admin_demo` | `KTrackDemo123!` | 数据看板 |
 
 学生加入班级的演示邀请码：`KT2026`（演示 1 班）。
+
+## 10. W0 存量缺陷的处理（复核回执）
+
+背景：W0 基线（`3924ee6`）的「整班序列重放」页在一次浏览器验收中 7 项检查有 3 项未通过，
+构建与前后端镜像均正常。三条缺陷与处理如下。
+
+| 缺陷 | W0 根因 | 现在的位置与验证 |
+| --- | --- | --- |
+| lint 缺少配置 | `package.json` 有 `eslint` 脚本，仓库里却没有任何 `.eslintrc*`，ESLint 8 直接以 "couldn't find config" 退出 | `frontend/.eslintrc.cjs`（vue3-essential + @typescript-eslint/recommended）；`npm run lint` 为 0 problems |
+| 空输入 / `1,,0` 被转成 0 | `line.split(',').map(Number)`，`Number('') === 0`，缺失项静默变成"答错"并参与 BKT 更新 | 新增 `src/utils/sequence.ts`：逐项校验空项、非 0/1、行长度不一致、中间空行，报错定位到「第 N 行第 M 项」；全程不再出现 `Number('')` |
+| 请求失败后仍显示旧"最终掌握度" | `catch` 只设置 `error`，从不清空 `result`，上一次结果继续渲染 | `views/ReplayView.vue`：请求前 `result = null`，`catch` 中再次清空；结果区条件是 `result && !error` |
+
+复现命令：
+
+```powershell
+cd frontend
+npm run lint        # 0 problems
+npm run test:mock   # 序列解析 6 条 + 重放数值 5 条断言
+```
+
+页面入口：`/replay`（公开路由，无需登录，与 W0 的零门槛验收方式一致）。
+接口仍是 `POST /api/v1/analytics/replay`，后端未改动。
+
+顺带修掉一个只在镜像里才会暴露的隐患：生产构建原先依赖 `.env.production`，
+而该文件被根 `.gitignore` 的 `.env.*` 规则忽略，`docker build` 出来的前端会回落到 Mock 数据。
+现在 `src/api/http.ts` 的默认值按环境区分（dev 开、build 关），镜像构建不再依赖被忽略的文件。

@@ -25,6 +25,13 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true, title: '注册' },
   },
   {
+    // W0 联调靶子页的正式版：公开路由，不依赖登录，方便任意环境验证 engine 与 nginx 转发
+    path: '/replay',
+    name: 'replay',
+    component: () => import('@/views/ReplayView.vue'),
+    meta: { public: true, title: '序列重放' },
+  },
+  {
     path: '/',
     component: AppShell,
     children: [

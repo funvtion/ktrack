@@ -19,11 +19,15 @@ import { mockAdapter } from './mock/adapter'
 
 const BASE_URL = import.meta.env.VITE_API_BASE ?? '/api/v1'
 
-const MOCK_FLAG = (import.meta.env.VITE_USE_MOCK ?? 'true') !== 'false'
-const MOCK_FORCED_BY_QUERY =
-  typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1'
+const MOCK_FLAG = (import.meta.env.VITE_USE_MOCK ?? String(import.meta.env.DEV)) !== 'false'
+// 默认值按环境区分：dev 默认开 Mock（后端业务接口尚未就绪），生产构建默认关（走真实 /api）。
+// 这样即使 .env.production 被 .gitignore 忽略，镜像构建出来也不会误用演示数据。
+const MOCK_QUERY =
+  typeof window === 'undefined'
+    ? null
+    : new URLSearchParams(window.location.search).get('mock')
 
-export const isMockMode = MOCK_FLAG || MOCK_FORCED_BY_QUERY
+export const isMockMode = MOCK_QUERY === '0' ? false : MOCK_QUERY === '1' || MOCK_FLAG
 
 export class ApiError extends Error {
   readonly status: number

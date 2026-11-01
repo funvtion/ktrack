@@ -1060,19 +1060,22 @@ function replaySequences(observations: number[][], config: TracingConfig): Repla
   }
 }
 
+// 与后端当前实现一致：/analytics/replay 不要求登录（W0 联调靶子端点）。
+// M1 完成鉴权后会收紧，届时把第四个参数去掉即可。
 route('POST', '/analytics/replay', (ctx) => {
-  requireUser(ctx)
   const observations = Array.isArray(ctx.body.observations)
     ? (ctx.body.observations as number[][])
     : []
   if (!observations.length) throw new MockError(422, 'observations 不能为空')
   const lengths = new Set(observations.map((row) => row.length))
   if (lengths.size !== 1) throw new MockError(422, '所有学生的序列长度必须一致')
+  const hasInvalid = observations.some((row) => row.some((value) => value !== 0 && value !== 1))
+  if (hasInvalid) throw new MockError(422, 'observations 只能取 0 或 1')
   const config = { ...(db.tracingConfigs['c-math'] as TracingConfig) }
   const params = (ctx.body.params ?? {}) as Partial<TracingConfig>
   Object.assign(config, params)
   return replaySequences(observations, config)
-})
+}, false)
 
 route('GET', '/knowledge-tracing/config', (ctx) => {
   requireUser(ctx)
