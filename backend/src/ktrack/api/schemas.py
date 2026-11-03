@@ -7,6 +7,7 @@ Question 单知识点外键、options/correct_answer 为 JSON dict）。
 
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -115,6 +116,22 @@ class InviteCodeOut(BaseModel):
     class_id: UUID
     expires_at: str
     is_active: bool
+
+
+# ================================================================ A 授课权限基础（只读）
+
+
+class CourseTeacherOut(BaseModel):
+    teacher_id: UUID
+    display_name: str
+    created_at: datetime
+
+
+class TeachingCourseOut(BaseModel):
+    course_id: UUID
+    code: str
+    name: str
+    semester: str
 
 
 # ================================================================ M3 题库与组卷

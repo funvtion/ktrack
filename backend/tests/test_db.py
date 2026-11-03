@@ -29,12 +29,13 @@ def _clear_singletons() -> Iterator[None]:
 
 class TestBase:
     def test_metadata_contains_the_frozen_tables(self) -> None:
-        # W1 冻结 14 张 + M3 新增 tests/test_questions = 16 张
+        # W1 冻结 14 张 + M3 新增 tests/test_questions + 授课关系 = 17 张
         assert set(Base.metadata.tables) == {
             "attempts",
             "audit_logs",
             "class_members",
             "classes",
+            "course_teachers",
             "courses",
             "explanation_cache",
             "invite_codes",
@@ -64,6 +65,7 @@ class TestBase:
             "courses": 1,
             "classes": 1,
             "class_members": 2,
+            "course_teachers": 1,
             "invite_codes": 1,
             "knowledge_points": 5,
             "questions": 5,

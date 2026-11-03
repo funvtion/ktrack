@@ -9,10 +9,12 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..services.permissions import backfill_course_teachers
 from .models import (
     ClassGroup,
     ClassMember,
     Course,
+    CourseTeacher,
     InviteCode,
     KnowledgePoint,
     Question,
@@ -156,6 +158,10 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             point_id,
         )
 
+    # 旧教师回填：每个课程 owner 自动获得授课关系（幂等，重复 seed 不重复插入）。
+    # 授课权限的唯一判定依据是 course_teachers 表，owner_id 只是管理归属。
+    await backfill_course_teachers(session)
+
     question_specs = (
         ("Q-LINEAR-1", KNOWLEDGE_POINT_ROWS[1][0], "2x + 3 = 7，x 等于多少？", "2", 1),
         ("Q-LINEAR-2", KNOWLEDGE_POINT_ROWS[1][0], "3x = 12，x 等于多少？", "4", 2),
@@ -189,6 +195,7 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         Course,
         ClassGroup,
         ClassMember,
+        CourseTeacher,
         InviteCode,
         KnowledgePoint,
         Question,

@@ -158,6 +158,29 @@ class ClassMember(Base):
     )
 
 
+class CourseTeacher(Base):
+    """课程授课关系：一课可有多位授课教师、一位教师可授多门课。
+
+    本表是课程授课权限的唯一判定依据；``courses.owner_id`` 只表示管理归属，
+    不能替代授课证明。复合主键天然防重复关联。
+    """
+
+    __tablename__ = "course_teachers"
+
+    course_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("courses.id", ondelete="CASCADE"), primary_key=True
+    )
+    teacher_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_by: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class KnowledgePoint(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "knowledge_points"
     __table_args__ = (
