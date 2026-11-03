@@ -7,7 +7,7 @@
 
 from .bkt import BKTParams, posterior, predict_correct, replay_matrix, update_once
 from .evaluate import baseline_predictions, bkt_predictions, compare_models, log_loss, rmse, roc_auc
-from .knowledge_graph import find_prerequisite_cycle_path, prerequisite_closure
+from .knowledge_graph import descendant_closure, find_prerequisite_cycle_path, prerequisite_closure
 from .mastery import MasterySnapshot, classify, snapshot
 from .recommend import CandidateItem, recommend_next
 
@@ -23,6 +23,7 @@ __all__ = [
     "recommend_next",
     "CandidateItem",
     "prerequisite_closure",
+    "descendant_closure",
     "find_prerequisite_cycle_path",
     "roc_auc",
     "rmse",

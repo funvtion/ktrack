@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ktrack.engine.knowledge_graph import (
+    descendant_closure,
     find_prerequisite_cycle_path,
     prerequisite_closure,
 )
@@ -25,6 +26,28 @@ def test_prerequisite_closure_excludes_start_and_terminates_on_existing_cycle() 
     graph = {1: [2], 2: [1]}
 
     assert prerequisite_closure(1, graph) == {2}
+
+
+def test_descendant_closure_includes_root_and_all_levels() -> None:
+    children = {1: [2, 3], 2: [4], 3: [], 4: [5]}
+
+    assert descendant_closure(1, children) == {1, 2, 3, 4, 5}
+
+
+def test_descendant_closure_handles_unknown_leaf() -> None:
+    assert descendant_closure(99, {}) == {99}
+
+
+def test_descendant_closure_terminates_on_repeated_nodes_and_cycles() -> None:
+    children = {1: [2, 3], 2: [3], 3: [1]}
+
+    assert descendant_closure(1, children) == {1, 2, 3}
+
+
+def test_descendant_closure_handles_deep_trees_iteratively() -> None:
+    children = {node: [node + 1] for node in range(1500)}
+
+    assert len(descendant_closure(0, children)) == 1501
 
 
 def test_cycle_path_reports_self_loop() -> None:
