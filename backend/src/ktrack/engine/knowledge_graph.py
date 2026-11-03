@@ -29,6 +29,27 @@ def prerequisite_closure(
     return found
 
 
+def descendant_closure(
+    knowledge_id: Node,
+    direct_children: Mapping[Node, Sequence[Node]],
+) -> set[Node]:
+    """返回知识点自身及其全部层级后代。
+
+    ``direct_children`` 表示知识点树中的直接子节点，不是前驱边。结果包含
+    ``knowledge_id``，对输入中已有环使用 visited 去重并终止。结果是集合；
+    面向用户展示时应由调用层按 ``sort_order, code, id`` 排序。
+    """
+    found: set[Node] = {knowledge_id}
+    pending = list(direct_children.get(knowledge_id, ()))
+    while pending:
+        child = pending.pop()
+        if child in found:
+            continue
+        found.add(child)
+        pending.extend(direct_children.get(child, ()))
+    return found
+
+
 def find_prerequisite_cycle_path(
     knowledge_id: Node,
     new_prerequisite_id: Node,
