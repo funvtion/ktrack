@@ -498,7 +498,15 @@ async def create_test(
         questions.append(q)
     n = len(questions)
     base, remainder = divmod(total_score, n)
-    test = Test(title=title, teacher_id=teacher_id, total_score=total_score, question_count=n)
+    # 显式赋初始状态：不依赖数据库默认值（PG 迁移未带 server_default 时 NOT NULL 会报 500，
+    # 见全量测试 D-01；0003 迁移已补齐数据库默认值，此处显式赋值双保险）
+    test = Test(
+        title=title,
+        teacher_id=teacher_id,
+        total_score=total_score,
+        question_count=n,
+        status="draft",
+    )
     session.add(test)
     await session.flush()
     for position, q in enumerate(questions, start=1):

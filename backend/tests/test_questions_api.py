@@ -272,6 +272,7 @@ class TestGenerateAndTest:
         body = resp.json()
         assert body["question_count"] == 2
         assert body["total_score"] == 100
+        assert body["status"] == "draft"  # 全量测试 D-01：保存时必须显式带初始状态
         assert [q["position"] for q in body["questions"]] == [1, 2]
         assert sum(q["score"] for q in body["questions"]) == 100
 
