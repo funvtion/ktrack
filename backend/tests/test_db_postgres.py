@@ -55,7 +55,7 @@ async def test_alembic_head_and_seed_are_reproducible(
         "courses": 1,
         "classes": 1,
         "class_members": 2,
-        "course_teachers": 1,
+        "class_teachers": 1,
         "invite_codes": 1,
         "knowledge_points": 5,
         "questions": 5,

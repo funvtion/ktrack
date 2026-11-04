@@ -6,14 +6,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, require_roles
 from ..db import get_session
+from ..db.models import ClassTeacher
 from ..services import permissions as permissions_service
 from .common import parse_uuid
-from .schemas import CourseTeacherOut, TeachingCourseOut
+from .schemas import ClassTeacherOut, CourseTeacherOut, TeachingCourseOut
 
 router = APIRouter()
 
@@ -36,6 +38,33 @@ async def list_teachers(
     return [
         CourseTeacherOut(**row)
         for row in await permissions_service.list_course_teachers(session, course_id=course_uuid)
+    ]
+
+
+@router.get(
+    "/classes/{class_id}/teachers",
+    response_model=list[ClassTeacherOut],
+    summary="班级授课教师列表（本班授课教师/管理员）",
+)
+async def list_class_teachers(
+    class_id: str,
+    session: AsyncSession = Depends(get_session),
+    current: CurrentUser = Depends(require_roles("teacher", "admin")),
+) -> list[ClassTeacherOut]:
+    class_uuid = parse_uuid(class_id)
+    if "admin" not in current.roles:
+        # 教师只能看自己授课的班级；管理员可看任意班级。
+        row = await session.execute(
+            select(ClassTeacher).where(
+                ClassTeacher.class_id == class_uuid,
+                ClassTeacher.teacher_id == current.user_id,
+            )
+        )
+        if row.first() is None:
+            raise HTTPException(status_code=403, detail="not a class teacher")
+    return [
+        ClassTeacherOut(**row)
+        for row in await permissions_service.list_class_teachers(session, class_id=class_uuid)
     ]
 
 

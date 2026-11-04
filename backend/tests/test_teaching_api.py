@@ -18,6 +18,7 @@ from ktrack.core.security import get_blacklist
 from ktrack.db import Base, get_session
 from ktrack.db.models import RoleName, User, UserRole
 from ktrack.db.seed import (
+    CLASS_ID,
     COURSE_ID,
     DEMO_PASSWORD,
     DEMO_PASSWORD_HASH,
@@ -115,6 +116,23 @@ class TestListTeachers:
         tokens = await _login(client, "admin_demo")
         resp = await client.get("/api/v1/courses/not-a-uuid/teachers", headers=_auth(tokens))
         assert resp.status_code in (400, 422), resp.text
+
+
+class TestListClassTeachers:
+    async def test_class_teacher_lists_own_class(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "teacher_demo")
+        resp = await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(tokens))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert len(body) == 1
+        assert body[0]["teacher_id"] == str(TEACHER_ID)
+        assert body[0]["display_name"] == "演示教师"
+
+    async def test_non_teacher_forbidden(self, client: httpx.AsyncClient) -> None:
+        # student 无教师角色 → 403；teacher 看非自己授课班级 → 403
+        tokens = await _login(client, "student_demo")
+        resp = await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(tokens))
+        assert resp.status_code == 403, resp.text
 
 
 class TestMyTeachingCourses:

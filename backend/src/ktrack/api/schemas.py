@@ -7,7 +7,6 @@ Question 单知识点外键、options/correct_answer 为 JSON dict）。
 
 from __future__ import annotations
 
-from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -124,7 +123,11 @@ class InviteCodeOut(BaseModel):
 class CourseTeacherOut(BaseModel):
     teacher_id: UUID
     display_name: str
-    created_at: datetime
+
+
+class ClassTeacherOut(BaseModel):
+    teacher_id: UUID
+    display_name: str
 
 
 class TeachingCourseOut(BaseModel):

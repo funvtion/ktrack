@@ -9,12 +9,11 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..services.permissions import backfill_course_teachers
 from .models import (
     ClassGroup,
     ClassMember,
+    ClassTeacher,
     Course,
-    CourseTeacher,
     InviteCode,
     KnowledgePoint,
     Question,
@@ -127,6 +126,17 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         ),
         CLASS_ID,
     )
+    # 演示班级授课关系（幂等；只插入自己的演示数据，不扫描业务班级）。
+    # 授课权限唯一依据是 class_teachers；classes.teacher_id 只是建班初始记录。
+    await _add_if_missing(
+        session,
+        ClassTeacher(
+            class_id=CLASS_ID,
+            teacher_id=TEACHER_ID,
+            created_by=TEACHER_ID,
+        ),
+        {"class_id": CLASS_ID, "teacher_id": TEACHER_ID},
+    )
     for user_id in (STUDENT_ID, TEACHER_ID):
         await _add_if_missing(
             session,
@@ -157,10 +167,6 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             ),
             point_id,
         )
-
-    # 旧教师回填：每个课程 owner 自动获得授课关系（幂等，重复 seed 不重复插入）。
-    # 授课权限的唯一判定依据是 course_teachers 表，owner_id 只是管理归属。
-    await backfill_course_teachers(session)
 
     question_specs = (
         ("Q-LINEAR-1", KNOWLEDGE_POINT_ROWS[1][0], "2x + 3 = 7，x 等于多少？", "2", 1),
@@ -195,7 +201,7 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         Course,
         ClassGroup,
         ClassMember,
-        CourseTeacher,
+        ClassTeacher,
         InviteCode,
         KnowledgePoint,
         Question,
