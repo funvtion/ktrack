@@ -115,6 +115,12 @@ async def list_teaching_courses(
     ]
 
 
+async def is_class_teacher(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> bool:
+    """teacher_id 是否是 class_id 的本班授课教师（实时关联表判定）。"""
+    row = await session.get(ClassTeacher, {"class_id": class_id, "teacher_id": teacher_id})
+    return row is not None
+
+
 async def list_class_teachers(session: AsyncSession, *, class_id: UUID) -> list[dict[str, object]]:
     """单个教学班的授课教师列表（班级—教师多对多）。"""
     rows = await session.execute(

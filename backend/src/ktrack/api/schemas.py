@@ -130,6 +130,10 @@ class ClassTeacherOut(BaseModel):
     display_name: str
 
 
+class ClassTeacherAddIn(BaseModel):
+    teacher_id: UUID
+
+
 class TeachingCourseOut(BaseModel):
     course_id: UUID
     code: str

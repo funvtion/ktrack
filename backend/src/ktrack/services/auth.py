@@ -33,12 +33,14 @@ from ..core.security import (
 from ..db.models import (
     ClassGroup,
     ClassMember,
+    ClassTeacher,
     Course,
     InviteCode,
     RoleName,
     User,
     UserRole,
 )
+from . import permissions as permissions_service
 
 _INVITE_CODE_TTL_DAYS = 7
 
@@ -254,13 +256,29 @@ async def _issue_invite(session: AsyncSession, class_id: UUID) -> InviteCode:
 
 
 async def create_class(
-    session: AsyncSession, *, teacher_id: UUID, course_id: UUID, name: str
+    session: AsyncSession, *, teacher_id: UUID, course_id: UUID, name: str, is_admin: bool = False
 ) -> dict:
+    """创建教学班（A-R3 已确认规则）。
+
+    教师只能在自己负责的课程（``courses.owner_id == teacher_id``）或已有授课
+    关系的课程建班；管理员可任意建班。授权通过后，同一事务内创建班级、生成
+    初始邀请码并插入 ``(新 class_id, 创建教师 ID)`` 的授课关联，任一步失败
+    全部回滚。建班教师立即成为该班初始授课教师。
+    """
     course = await session.get(Course, course_id)
     if course is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="course not found"
         )
+    if (
+        not is_admin
+        and course.owner_id != teacher_id
+        and not await permissions_service.is_course_teacher(
+            session, teacher_id=teacher_id, course_id=course_id
+        )
+    ):
+        # owner 之外：已有授课关系（class_teachers → classes.course_id）才可建班
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a course teacher")
     existing = await session.scalar(
         select(ClassGroup.id).where(ClassGroup.course_id == course_id, ClassGroup.name == name)
     )
@@ -273,6 +291,14 @@ async def create_class(
     await session.flush()
     # REQ-M1-005：建班同一事务生成初始邀请码（评审 P2-13）
     invite = await _issue_invite(session, group.id)
+    # A-R3：建班事务内同步建立创建教师的初始授课关系
+    session.add(
+        ClassTeacher(
+            class_id=group.id,
+            teacher_id=teacher_id,
+            created_by=teacher_id,
+        )
+    )
     await session.commit()
     return {
         "id": group.id,
@@ -283,12 +309,17 @@ async def create_class(
     }
 
 
-async def create_invite_code(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> dict:
+async def create_invite_code(
+    session: AsyncSession, *, class_id: UUID, teacher_id: UUID, is_admin: bool = False
+) -> dict:
+    """生成邀请码：管理员或本班授课教师（A-R3 统一权限，不只看旧 teacher_id）。"""
     group = await session.get(ClassGroup, class_id)
     if group is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
-    if group.teacher_id != teacher_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
+    if not is_admin and not await permissions_service.is_class_teacher(
+        session, class_id=class_id, teacher_id=teacher_id
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     invite = await _issue_invite(session, class_id)
     await session.commit()
     return {
@@ -322,13 +353,21 @@ async def join_class(session: AsyncSession, *, code: str, user_id: UUID) -> dict
 
 
 async def remove_member(
-    session: AsyncSession, *, class_id: UUID, member_id: UUID, actor_id: UUID
+    session: AsyncSession,
+    *,
+    class_id: UUID,
+    member_id: UUID,
+    actor_id: UUID,
+    is_admin: bool = False,
 ) -> None:
+    """移除班级成员：管理员或本班授课教师（A-R3 统一权限，不只看旧 teacher_id）。"""
     group = await session.get(ClassGroup, class_id)
     if group is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
-    if group.teacher_id != actor_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
+    if not is_admin and not await permissions_service.is_class_teacher(
+        session, class_id=class_id, teacher_id=actor_id
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     exists = await session.scalar(
         select(ClassMember.user_id).where(
             ClassMember.class_id == class_id, ClassMember.user_id == member_id
@@ -344,13 +383,17 @@ async def remove_member(
     await session.commit()
 
 
-async def revoke_invite_code(session: AsyncSession, *, code: str, teacher_id: UUID) -> dict:
+async def revoke_invite_code(
+    session: AsyncSession, *, code: str, teacher_id: UUID, is_admin: bool = False
+) -> dict:
+    """撤销邀请码：管理员或本班授课教师（A-R3 统一权限，不只看旧 teacher_id）。"""
     invite = await session.get(InviteCode, code)
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="invite code not found")
-    group = await session.get(ClassGroup, invite.class_id)
-    if group is None or group.teacher_id != teacher_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the class teacher")
+    if not is_admin and not await permissions_service.is_class_teacher(
+        session, class_id=invite.class_id, teacher_id=teacher_id
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     invite.is_active = False
     await session.commit()
     return {
