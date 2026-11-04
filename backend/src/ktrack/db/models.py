@@ -171,7 +171,10 @@ class CourseTeacher(Base):
         Uuid, ForeignKey("courses.id", ondelete="CASCADE"), primary_key=True
     )
     teacher_id: Mapped[UUID] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,  # 与迁移 0004 的 ix_course_teachers_teacher_id 一致（alembic check）
     )
     created_by: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
