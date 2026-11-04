@@ -103,7 +103,7 @@ make bench    # 序列重放 朴素双层循环 vs 向量化：5.1x / 11.5x / 17
 Vue Router + Pinia 会话 + 统一 Axios 客户端 + 路由角色守卫，Element Plus 组件与
 ECharts 图表均带加载 / 空 / 错误三态。
 
-后端 M1–M6 业务接口尚未实现，因此前端默认启用**明确标注的本地 Mock**
+后端已交付 M1（认证/班级）与 M3（题库/组卷），M2/M4–M6 仍在推进；前端默认启用**明确标注的本地 Mock**
 （`VITE_USE_MOCK=true`），路径与字段名严格对齐 `requirements/需求池.md`；
 关闭 Mock 即走真实 `/api/v1`，页面代码不需要改。详见 `frontend/README.md`。
 

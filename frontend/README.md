@@ -40,8 +40,7 @@ npm run lint           # eslint src
 
 ## 3. Mock 层：为什么有、怎么关
 
-**现状**：`backend/src/ktrack/api/v1.py` 目前只有 `POST /api/v1/analytics/replay`，
-需求池里的 40+ 个 M1–M6 接口还没有实现。按分工指南 7.2：
+**现状**：后端已交付 M1（认证/班级）与 M3（题库/组卷），M2/M4–M6 仍在推进。rontend/src/api/questions.ts 已按现有 QuestionIn/TestGenerateIn 契约做转换；其余模块仍为明确标注的原型。按分工指南 7.2：
 
 > API 未冻结时，可以使用明确标注的本地 mock，但接口一旦由决策者确认，
 > 必须删除重复 mock 并以真实 API 为准。
