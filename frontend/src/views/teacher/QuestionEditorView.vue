@@ -81,13 +81,25 @@ function removeOption(index: number): void {
     return
   }
   const removed = form.options[index]
-  form.options.splice(index, 1)
-  form.options.forEach((option, order) => {
+  // C-04：删除后重新编号时必须按「旧 key → 新 key」映射答案，
+  // 否则正确答案会从原 C 漂移到原 D。
+  const remaining = form.options.filter((_, order) => order !== index)
+  const mapping = new Map<string, string>()
+  remaining.forEach((option, order) => {
+    mapping.set(option.key, String.fromCharCode(65 + order))
+  })
+
+  const remappedSingle = form.answerKey === removed.key ? '' : mapping.get(form.answerKey) ?? form.answerKey
+  const remappedMultiple = form.answerKeys
+    .filter((key) => key !== removed.key)
+    .map((key) => mapping.get(key) ?? key)
+
+  remaining.forEach((option, order) => {
     option.key = String.fromCharCode(65 + order)
   })
-  form.answerKeys = form.answerKeys.filter((key) => key !== removed.key)
-  if (!form.answerKeys.length && form.options.length) form.answerKeys = [form.options[0].key]
-  if (form.answerKey === removed.key) form.answerKey = form.options[0]?.key ?? 'A'
+  form.options = remaining
+  form.answerKey = remappedSingle || remaining[0]?.key || 'A'
+  form.answerKeys = remappedMultiple.length ? remappedMultiple : [remaining[0]?.key ?? 'A']
 }
 
 function resetForType(type: QuestionType): void {
@@ -98,12 +110,7 @@ function resetForType(type: QuestionType): void {
   }
 }
 
-function buildCorrectAnswer(): Record<string, unknown> {
-  if (form.question_type === 'multiple_choice') return { keys: [...form.answerKeys].sort() }
-  if (form.question_type === 'true_false') return { value: form.answerBool }
-  if (form.question_type === 'fill_blank') return { text: form.answerText.trim() }
-  return { key: form.answerKey }
-}
+// 正确答案 → 后端 choice/choices/answer/text 的转换由 api/questions.ts 统一负责（C-02）
 
 function validateBusiness(): string | null {
   if (isChoice.value) {
@@ -124,7 +131,7 @@ function validateBusiness(): string | null {
 }
 
 async function loadCourses(): Promise<void> {
-  const result = await courseApi.list({ page: 1, size: 50 })
+  const result = await courseApi.list({ page: 1, page_size: 50 })
   courses.value = result.items
 }
 
@@ -138,7 +145,11 @@ async function loadTree(): Promise<void> {
 
 async function loadQuestion(): Promise<void> {
   if (!editingId.value) return
-  const question = await questionApi.detail(editingId.value)
+  // 后端没有 GET /questions/{id}：用列表的 code 精确回查（C-02）
+  const courseId = String(route.query.course_id ?? '')
+  const code = String(route.query.code ?? '')
+  const question = await questionApi.find(courseId, code)
+  if (!question) throw new Error('题目不存在或已被停用')
   form.course_id = question.course_id
   form.knowledge_point_id = question.knowledge_point_id
   form.code = question.code
@@ -159,7 +170,7 @@ async function loadQuestion(): Promise<void> {
   if (typeof answer.text === 'string') form.answerText = answer.text
 }
 
-async function submit(nextStatus?: QuestionStatus): Promise<void> {
+async function submit(): Promise<void> {
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) return
   const businessError = validateBusiness()
@@ -169,23 +180,25 @@ async function submit(nextStatus?: QuestionStatus): Promise<void> {
   }
   saving.value = true
   try {
-    const payload = {
+    const draft = {
       course_id: form.course_id,
       knowledge_point_id: form.knowledge_point_id,
-      code: form.code.trim().toUpperCase(),
+      code: form.code,
       question_type: form.question_type,
-      stem: form.stem.trim(),
+      stem: form.stem,
       difficulty: form.difficulty,
-      status: (nextStatus ?? form.status) as QuestionStatus,
-      options: isChoice.value ? form.options.filter((option) => option.text.trim()) : null,
-      correct_answer: buildCorrectAnswer(),
+      options: form.options.filter((option) => option.text.trim()),
+      answerKey: form.answerKey,
+      answerKeys: form.answerKeys,
+      answerBool: form.answerBool,
+      answerText: form.answerText,
     }
     if (editingId.value) {
-      await questionApi.update(editingId.value, payload)
-      ElMessage.success('题目已保存')
+      await questionApi.update(editingId.value, draft)
+      ElMessage.success('题目已保存为草稿内容（正式发布由管理员审批，当前为原型）')
     } else {
-      await questionApi.create(payload)
-      ElMessage.success('题目已创建')
+      await questionApi.create(draft)
+      ElMessage.success('已创建草稿题目（正式发布由管理员审批，当前为原型）')
     }
     await router.push('/teach/questions')
   } catch (err) {
@@ -230,11 +243,15 @@ onMounted(init)
 
 <template>
   <div class="kt-page">
-    <PageHeader :title="editingId ? '编辑题目' : '新建题目'" subtitle="保存前会校验选项与答案的一致性；发布状态可在此直接切换。" back>
+    <PageHeader :title="editingId ? '编辑题目' : '新建题目'" subtitle="保存前会校验选项与答案的一致性。当前后端尚未交付题库审批接口，本页按原型处理：保存只写草稿，发布由管理员审批。" back>
       <template #actions>
         <el-button @click="router.push('/teach/questions')">返回题库</el-button>
-        <el-button :loading="saving" @click="submit('draft')">保存草稿</el-button>
-        <el-button type="primary" :loading="saving" @click="submit('published')">保存并发布</el-button>
+        <el-button :loading="saving" @click="submit">保存草稿</el-button>
+        <el-tooltip content="BR-04/12：审批与版本 API 未交付，发布流程暂不可用">
+          <span>
+            <el-button type="primary" disabled>提交发布申请</el-button>
+          </span>
+        </el-tooltip>
       </template>
     </PageHeader>
 
@@ -305,11 +322,10 @@ onMounted(init)
             </el-form-item>
 
             <el-form-item label="状态">
-              <el-radio-group v-model="form.status">
-                <el-radio value="draft">草稿</el-radio>
-                <el-radio value="published">已发布</el-radio>
-                <el-radio value="retired">停用</el-radio>
-              </el-radio-group>
+              <el-tag :type="form.status === 'published' ? 'success' : form.status === 'retired' ? 'warning' : 'info'">
+                {{ form.status === 'published' ? '已发布' : form.status === 'retired' ? '已停用' : '草稿' }}
+              </el-tag>
+              <span class="kt-muted status-hint">状态流转需管理员审批（BR-04），编辑页不直接切换</span>
             </el-form-item>
           </el-form>
         </section>

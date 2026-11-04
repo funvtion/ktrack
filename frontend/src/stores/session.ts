@@ -51,18 +51,31 @@ export const useSessionStore = defineStore('session', () => {
     try {
       const tokens = await authApi.login(payload)
       persist(tokens.access_token, tokens.refresh_token)
-      user.value = tokens.user
+      // 登录响应不含用户资料（C-01），必须再查 /users/me
+      await fetchMe()
     } finally {
       loading.value = false
     }
   }
 
-  async function register(payload: RegisterPayload): Promise<void> {
+  async function register(payload: RegisterPayload): Promise<'logged-in' | 'registered'> {
     loading.value = true
     try {
-      const tokens = await authApi.register(payload)
-      persist(tokens.access_token, tokens.refresh_token)
-      user.value = tokens.user
+      // 注册只返回 UserOut，不签发令牌（C-01）：成功后再显式登录一次
+      await authApi.register(payload)
+      try {
+        const tokens = await authApi.login({
+          username: payload.username,
+          password: payload.password,
+        })
+        persist(tokens.access_token, tokens.refresh_token)
+        await fetchMe()
+        return 'logged-in'
+      } catch {
+        // 账号已创建但自动登录失败：交回页面提示去登录，不能报成注册失败
+        clear()
+        return 'registered'
+      }
     } finally {
       loading.value = false
     }

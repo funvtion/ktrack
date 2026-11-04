@@ -157,6 +157,11 @@ export async function put<T>(url: string, body?: unknown): Promise<T> {
   return data
 }
 
+export async function patch<T>(url: string, body?: unknown): Promise<T> {
+  const { data } = await http.patch<T>(url, body)
+  return data
+}
+
 export async function del<T = void>(url: string): Promise<T> {
   const { data } = await http.delete<T>(url)
   return data

@@ -26,8 +26,8 @@ import type {
   Page,
   PaperDetail,
   Question,
-  QuestionPayload,
-  QuestionStats,
+  QuestionOption,
+  QuestionType,
   RecommendItem,
   ReplayResult,
   Role,
@@ -81,9 +81,9 @@ function num(value: unknown, fallback: number): number {
 
 function paginate<T>(items: T[], query: Record<string, string>, defaultSize = 10): Page<T> {
   const page = Math.max(1, num(query.page, 1))
-  const size = Math.max(1, num(query.size, defaultSize))
+  const size = Math.max(1, num(query.page_size ?? query.size, defaultSize))
   const start = (page - 1) * size
-  return { items: items.slice(start, start + size), total: items.length, page, size }
+  return { items: items.slice(start, start + size), total: items.length, page, page_size: size }
 }
 
 function requireUser(ctx: Ctx): db.MockUser {
@@ -324,7 +324,6 @@ route('POST', '/auth/login', ({ body }) => {
     access_token: tokenOf(user.id),
     refresh_token: tokenOf(user.id),
     token_type: 'bearer',
-    user: sessionUser(user),
   }
 }, false)
 
@@ -348,12 +347,8 @@ route('POST', '/auth/register', ({ body }) => {
     created_at: new Date().toISOString(),
   }
   db.users.push(user)
-  return {
-    access_token: tokenOf(user.id),
-    refresh_token: tokenOf(user.id),
-    token_type: 'bearer',
-    user: sessionUser(user),
-  }
+  // 与后端一致：注册返回 UserOut，不签发令牌（C-01）
+  return sessionUser(user)
 }, false)
 
 route('POST', '/auth/refresh', ({ body }) => {
@@ -364,7 +359,6 @@ route('POST', '/auth/refresh', ({ body }) => {
     access_token: tokenOf(user.id),
     refresh_token: tokenOf(user.id),
     token_type: 'bearer',
-    user: sessionUser(user),
   }
 }, false)
 
@@ -661,10 +655,86 @@ route('GET', '/knowledge-points', (ctx) => {
     }))
 })
 
-/* ------------------------------ 题库 ------------------------------ */
+/* ------------------------------ 题库（M3 契约） ------------------------------ */
 
-function normalizeQuestionPayload(body: Record<string, unknown>): QuestionPayload {
-  const questionType = String(body.question_type ?? '') as QuestionPayload['question_type']
+function uiLine(option: QuestionOption): string {
+  return `${option.key}. ${option.text}`
+}
+
+function uiOptionsToApi(options: QuestionOption[] | null): { choices: string[] } | null {
+  if (!options?.length) return null
+  return { choices: options.map(uiLine) }
+}
+
+function apiOptionsToUi(options: unknown): QuestionOption[] | null {
+  const choices = (options as { choices?: unknown } | null)?.choices
+  if (!Array.isArray(choices) || !choices.length) return null
+  return choices.map((line, index) => {
+    const text = String(line)
+    const matched = /^([A-Za-z])[.、)]\s*(.*)$/.exec(text)
+    return matched
+      ? { key: matched[1].toUpperCase(), text: matched[2] }
+      : { key: String.fromCharCode(65 + index), text }
+  })
+}
+
+function apiAnswerToUi(
+  type: QuestionType,
+  answer: Record<string, unknown>,
+  options: QuestionOption[] | null,
+): Record<string, unknown> {
+  const keyOf = (value: unknown): string => {
+    const line = String(value ?? '')
+    const matched = (options ?? []).find((option) => uiLine(option) === line)
+    if (matched) return matched.key
+    const letter = /^([A-Za-z])[.、)]/.exec(line)
+    return letter ? letter[1].toUpperCase() : ''
+  }
+  if (type === 'single_choice') return { key: keyOf(answer.choice) }
+  if (type === 'multiple_choice') {
+    const values = Array.isArray(answer.choices) ? (answer.choices as unknown[]) : []
+    return { keys: values.map(keyOf).filter(Boolean) }
+  }
+  if (type === 'true_false') return { value: answer.answer === true }
+  return { text: String(answer.text ?? '') }
+}
+
+function uiAnswerToApi(
+  type: QuestionType,
+  answer: Record<string, unknown>,
+  options: QuestionOption[] | null,
+): Record<string, unknown> {
+  const lineOf = (key: string): string => {
+    const option = (options ?? []).find((item) => item.key === key)
+    return option ? uiLine(option) : key
+  }
+  if (type === 'single_choice') return { choice: lineOf(String(answer.key ?? '')) }
+  if (type === 'multiple_choice') {
+    const keys = Array.isArray(answer.keys) ? (answer.keys as string[]) : []
+    return { choices: keys.map(lineOf) }
+  }
+  if (type === 'true_false') return { answer: answer.value === true }
+  return { text: String(answer.text ?? '') }
+}
+
+function toApiQuestion(question: Question): Record<string, unknown> {
+  return {
+    id: question.id,
+    course_id: question.course_id,
+    knowledge_point_id: question.knowledge_point_id,
+    code: question.code,
+    question_type: question.question_type,
+    stem: question.stem,
+    options: uiOptionsToApi(question.options),
+    correct_answer: uiAnswerToApi(question.question_type, question.correct_answer, question.options),
+    difficulty: question.difficulty,
+    status: question.status,
+    created_at: question.created_at,
+  }
+}
+
+function normalizeApiQuestion(body: Record<string, unknown>): Omit<Question, 'id' | 'created_at'> {
+  const questionType = String(body.question_type ?? '') as QuestionType
   if (!['single_choice', 'multiple_choice', 'true_false', 'fill_blank'].includes(questionType)) {
     throw new MockError(422, '题型只能是单选/多选/判断/填空')
   }
@@ -672,84 +742,75 @@ function normalizeQuestionPayload(body: Record<string, unknown>): QuestionPayloa
   if (difficulty < 1 || difficulty > 5) throw new MockError(422, '难度必须在 1–5 之间')
   const stem = String(body.stem ?? '').trim()
   if (!stem) throw new MockError(422, '题干不能为空')
-  const options = Array.isArray(body.options)
-    ? (body.options as { key: string; text: string }[]).filter((option) => option.key && option.text)
-    : null
+  const options = apiOptionsToUi(body.options)
   const answer = (body.correct_answer ?? {}) as Record<string, unknown>
 
   if (questionType === 'single_choice') {
-    if (!options || options.length < 2) throw new MockError(422, '单选题至少需要 2 个选项')
-    if (!options.some((option) => option.key === answer.key)) throw new MockError(422, '正确选项必须存在于选项中')
-  }
-  if (questionType === 'multiple_choice') {
-    if (!options || options.length < 2) throw new MockError(422, '多选题至少需要 2 个选项')
-    const keys = normalizeAnswer(answer.keys)
-    if (!keys.length) throw new MockError(422, '多选题必须至少设置一个正确选项')
-    if (keys.some((key) => !options.some((option) => option.key === key))) {
-      throw new MockError(422, '正确选项必须存在于选项中')
+    const choice = String(answer.choice ?? '')
+    if (!options?.length) throw new MockError(422, '单选题 choices 不能为空')
+    if (!options.some((option) => uiLine(option) === choice)) {
+      throw new MockError(422, '单选题 correct_answer.choice 必须是 choices 之一')
     }
   }
-  if (questionType === 'true_false' && typeof answer.value !== 'boolean') {
-    throw new MockError(422, '判断题必须设置布尔型正确答案')
+  if (questionType === 'multiple_choice') {
+    const choices = (answer.choices ?? []) as unknown[]
+    if (!options?.length) throw new MockError(422, '多选题 choices 不能为空')
+    if (!Array.isArray(choices) || !choices.length) {
+      throw new MockError(422, '多选题 correct_answer.choices 不能为空')
+    }
+    if (choices.some((value) => !options.some((option) => uiLine(option) === String(value)))) {
+      throw new MockError(422, '多选题 correct_answer.choices 必须是 options.choices 的非空子集')
+    }
+  }
+  if (questionType === 'true_false' && typeof answer.answer !== 'boolean') {
+    throw new MockError(422, '判断题 correct_answer.answer 必须是布尔值')
   }
   if (questionType === 'fill_blank' && !String(answer.text ?? '').trim()) {
-    throw new MockError(422, '填空题必须设置参考答案')
+    throw new MockError(422, '填空题 correct_answer.text 不能为空')
   }
+
+  const kp = db.knowledgePoints.find((row) => row.id === String(body.knowledge_point_id ?? ''))
+  if (!kp) throw new MockError(422, '知识点不存在')
+  if (!db.courseById(String(body.course_id ?? ''))) throw new MockError(404, '课程不存在')
 
   return {
     course_id: String(body.course_id ?? ''),
-    knowledge_point_id: String(body.knowledge_point_id ?? ''),
+    knowledge_point_id: kp.id,
+    knowledge_name: kp.name,
     code: String(body.code ?? '').trim().toUpperCase(),
     question_type: questionType,
     stem,
-    options: questionType === 'fill_blank' ? null : options,
-    correct_answer: answer,
+    options: questionType === 'fill_blank' || questionType === 'true_false' ? null : options,
+    correct_answer: apiAnswerToUi(questionType, answer, options),
     difficulty,
-    status: (String(body.status ?? 'draft') as QuestionPayload['status']) ?? 'draft',
+    status: 'draft',
   }
 }
 
 route('GET', '/questions', (ctx) => {
   requireUser(ctx)
-  const { knowledge_id: knowledgeId, difficulty, question_type: questionType, status, keyword, course_id: courseId } = ctx.query
+  const { knowledge_point_id: knowledgeId, difficulty, question_type: questionType, status, code, course_id: courseId } = ctx.query
   const rows = db.questions
     .filter((question) => (courseId ? question.course_id === courseId : true))
     .filter((question) => (knowledgeId ? question.knowledge_point_id === knowledgeId : true))
     .filter((question) => (difficulty ? question.difficulty === Number(difficulty) : true))
     .filter((question) => (questionType ? question.question_type === questionType : true))
     .filter((question) => (status ? question.status === status : true))
-    .filter((question) => (keyword ? question.stem.includes(keyword) || question.code.includes(keyword.toUpperCase()) : true))
-  return paginate(rows, ctx.query)
+    .filter((question) => (code ? question.code === code.toUpperCase() : true))
+  const page = paginate(rows, ctx.query, 20)
+  return { ...page, items: page.items.map(toApiQuestion) }
 })
 
 route('POST', '/questions', (ctx) => {
-  const user = requireRole(ctx, 'teacher', 'admin')
-  const payload = normalizeQuestionPayload(ctx.body)
-  if (!db.courseById(payload.course_id)) throw new MockError(404, '课程不存在')
-  const kp = db.knowledgePoints.find((row) => row.id === payload.knowledge_point_id)
-  if (!kp) throw new MockError(422, '知识点不存在')
+  requireRole(ctx, 'teacher', 'admin')
+  const payload = normalizeApiQuestion(ctx.body)
+  if (!payload.code) throw new MockError(422, '题目编码不能为空')
   if (db.questions.some((question) => question.course_id === payload.course_id && question.code === payload.code)) {
     throw new MockError(409, `题目编码 ${payload.code} 已存在`)
   }
-  const question: Question = {
-    ...payload,
-    id: db.nextId('q'),
-    knowledge_name: kp.name,
-    created_at: new Date().toISOString(),
-  }
+  const question: Question = { ...payload, id: db.nextId('q'), created_at: new Date().toISOString() }
   db.questions.push(question)
-  db.appendAudit({
-    actor_id: user.id,
-    actor_name: user.display_name,
-    actor_role: 'teacher',
-    action: 'question.create',
-    object_type: 'question',
-    object_id: question.id,
-    result: 'success',
-    detail: `创建题目 ${question.code}`,
-    created_at: new Date().toISOString(),
-  })
-  return question
+  return toApiQuestion(question)
 })
 
 route('PUT', '/questions/:id', (ctx) => {
@@ -757,10 +818,19 @@ route('PUT', '/questions/:id', (ctx) => {
   const index = db.questions.findIndex((question) => question.id === ctx.params.id)
   if (index < 0) throw new MockError(404, '题目不存在')
   const current = db.questions[index]
-  const payload = normalizeQuestionPayload({ ...current, ...ctx.body })
-  const kp = db.knowledgePoints.find((row) => row.id === payload.knowledge_point_id)
-  db.questions[index] = { ...current, ...payload, knowledge_name: kp?.name ?? current.knowledge_name }
-  return db.questions[index]
+  const payload = normalizeApiQuestion({ ...current, ...ctx.body, course_id: current.course_id })
+  db.questions[index] = { ...current, ...payload, status: current.status }
+  return toApiQuestion(db.questions[index])
+})
+
+route('PATCH', '/questions/:id/status', (ctx) => {
+  requireRole(ctx, 'teacher', 'admin')
+  const question = db.questions.find((row) => row.id === ctx.params.id)
+  if (!question) throw new MockError(404, '题目不存在')
+  const status = String(ctx.body.status ?? '')
+  if (status !== 'published' && status !== 'retired') throw new MockError(422, 'status 只能是 published/retired')
+  question.status = status
+  return toApiQuestion(question)
 })
 
 route('DELETE', '/questions/:id', (ctx) => {
@@ -772,19 +842,18 @@ route('DELETE', '/questions/:id', (ctx) => {
     throw new MockError(409, `题目已被试卷引用：${usedBy.map((test) => test.title).join('、')}，不可删除，可改为停用`)
   }
   question.status = 'retired'
-  return { ok: true }
+  return null
 })
 
 route('GET', '/questions/stats', (ctx) => {
   requireUser(ctx)
-  const knowledgeId = ctx.query.knowledge_id ?? ''
-  const pool = db.questions.filter((question) => (knowledgeId ? question.knowledge_point_id === knowledgeId : true))
-  const stats: QuestionStats = {
-    knowledge_id: knowledgeId,
-    knowledge_name: knowledgeId ? kpName(knowledgeId) : '全部知识点',
-    total: pool.length,
-    by_difficulty: {},
-    by_type: {},
+  const knowledgeId = ctx.query.knowledge_point_id ?? ''
+  const pool = db.questions.filter((question) => question.knowledge_point_id === knowledgeId)
+  const stats = {
+    knowledge_point_id: knowledgeId,
+    knowledge_point_name: kpName(knowledgeId),
+    by_difficulty: {} as Record<string, number>,
+    by_type: {} as Record<string, number>,
   }
   pool.forEach((question) => {
     stats.by_difficulty[String(question.difficulty)] = (stats.by_difficulty[String(question.difficulty)] ?? 0) + 1
@@ -793,99 +862,168 @@ route('GET', '/questions/stats', (ctx) => {
   return stats
 })
 
-route('GET', '/questions/:id', (ctx) => {
-  requireUser(ctx)
-  const question = db.questionById(ctx.params.id)
-  if (!question) throw new MockError(404, '题目不存在')
-  return question
-})
-
-route('POST', '/questions/import', (ctx) => {  requireRole(ctx, 'teacher', 'admin')
-  const rows = Array.isArray(ctx.body.rows) ? (ctx.body.rows as Record<string, unknown>[]) : []
-  const failed: { row: number; message: string }[] = []
+function parseImportCsv(csv: string, courseId: string) {
+  const columns = ['question_type', 'code', 'stem', 'knowledge_point_code', 'options', 'correct_answer', 'difficulty']
+  const lines = csv.split(/\r?\n/).filter((line) => line.trim())
+  const header = (lines[0] ?? '').split(',').map((cell) => cell.trim())
+  if (!columns.every((column) => header.includes(column))) {
+    throw new MockError(422, `CSV 列必须包含: ${columns.join(', ')}`)
+  }
+  const errors: { row: number; error: string }[] = []
   let created = 0
-  rows.forEach((row, index) => {
+  lines.slice(1).forEach((line, index) => {
+    const rowNo = index + 2
+    const cells = line.split(',')
+    const record: Record<string, string> = {}
+    header.forEach((name, order) => {
+      record[name] = (cells[order] ?? '').trim()
+    })
     try {
-      const payload = normalizeQuestionPayload(row)
-      const kp = db.knowledgePoints.find((item) => item.id === payload.knowledge_point_id)
-      if (!kp) throw new MockError(422, `第 ${index + 2} 行：知识点编码无法映射`)
-      if (db.questions.some((question) => question.code === payload.code)) {
-        throw new MockError(409, `第 ${index + 2} 行：题目编码 ${payload.code} 重复`)
+      const kp = db.knowledgePoints.find(
+        (row) => row.course_id === courseId && row.code === record.knowledge_point_code,
+      )
+      if (!kp) throw new MockError(422, `知识点编码无法映射：${record.knowledge_point_code}`)
+      const type = record.question_type as QuestionType
+      if (!['single_choice', 'multiple_choice', 'true_false', 'fill_blank'].includes(type)) {
+        throw new MockError(422, `未知题型：${record.question_type}`)
       }
-      db.questions.push({
-        ...payload,
-        id: db.nextId('q'),
-        knowledge_name: kp.name,
-        created_at: new Date().toISOString(),
-      })
+      const choices = record.options ? record.options.split('|').filter(Boolean) : []
+      const apiQuestion = {
+        course_id: courseId,
+        knowledge_point_id: kp.id,
+        code: record.code,
+        question_type: type,
+        stem: record.stem,
+        difficulty: Number(record.difficulty),
+        options: choices.length ? { choices } : null,
+        correct_answer:
+          type === 'single_choice'
+            ? { choice: record.correct_answer }
+            : type === 'multiple_choice'
+              ? { choices: record.correct_answer.split('|').filter(Boolean) }
+              : type === 'true_false'
+                ? { answer: record.correct_answer === 'true' }
+                : { text: record.correct_answer },
+      }
+      const payload = normalizeApiQuestion(apiQuestion)
+      if (db.questions.some((question) => question.course_id === courseId && question.code === payload.code)) {
+        throw new MockError(409, `题目编码重复：${payload.code}`)
+      }
+      db.questions.push({ ...payload, id: db.nextId('q'), created_at: new Date().toISOString() })
       created += 1
     } catch (error) {
-      failed.push({ row: index + 2, message: error instanceof Error ? error.message : '未知错误' })
+      errors.push({ row: rowNo, error: error instanceof Error ? error.message : '未知错误' })
     }
   })
-  return { created, failed }
+  return { total: Math.max(0, lines.length - 1), created, errors }
+}
+
+route('POST', '/questions/import', (ctx) => {
+  requireRole(ctx, 'teacher', 'admin')
+  const courseId = String(ctx.body.course_id ?? '')
+  const csv = String(ctx.body.csv ?? '')
+  if (!courseId) throw new MockError(422, '缺少 course_id')
+  if (!csv.trim()) throw new MockError(422, 'CSV 内容为空')
+  return parseImportCsv(csv, courseId)
 })
 
-/* ------------------------------ 组卷与试卷 ------------------------------ */
+/* ------------------------------ 组卷与试卷（M3 契约） ------------------------------ */
 
 route('POST', '/tests/generate', (ctx) => {
   requireRole(ctx, 'teacher', 'admin')
-  const courseId = String(ctx.body.course_id ?? '')
-  const knowledgeIds = normalizeAnswer(ctx.body.knowledge_ids)
-  const quotas = Array.isArray(ctx.body.quotas)
-    ? (ctx.body.quotas as { difficulty: number; count: number }[])
+  const knowledgeId = String(ctx.body.knowledge_point_id ?? '')
+  const quotas = Array.isArray(ctx.body.difficulty_quotas)
+    ? (ctx.body.difficulty_quotas as { difficulty: number; count: number }[])
     : []
-  if (!knowledgeIds.length) throw new MockError(422, '至少选择一个知识点')
-  if (!quotas.length) throw new MockError(422, '请设置难度分布')
-  const rnd = mulberry32(seedFrom(JSON.stringify(ctx.body)))
+  if (!db.knowledgePoints.some((kp) => kp.id === knowledgeId)) {
+    throw new MockError(422, '知识点不存在')
+  }
+  if (!quotas.length) throw new MockError(422, 'difficulty_quotas 不能为空')
+
   const picked: Question[] = []
-  const used = new Set<string>()
+  const problems: string[] = []
   for (const quota of quotas) {
     const pool = db.questions.filter(
       (question) =>
-        question.course_id === courseId &&
+        question.knowledge_point_id === knowledgeId &&
         question.status === 'published' &&
-        knowledgeIds.includes(question.knowledge_point_id) &&
         question.difficulty === Number(quota.difficulty) &&
-        !used.has(question.id),
+        !picked.some((item) => item.id === question.id),
     )
     if (pool.length < quota.count) {
-      throw new MockError(
-        409,
-        `难度 ${quota.difficulty} 的可用题目不足：需要 ${quota.count} 道，现有 ${pool.length} 道。请放宽难度分布、增加知识点或减少题量。`,
-      )
+      problems.push(`难度 ${quota.difficulty} 可用题不足：需要 ${quota.count}，仅 ${pool.length} 道`)
+    } else {
+      picked.push(...pool.slice(0, quota.count))
     }
-    const shuffled = [...pool].sort(() => rnd() - 0.5)
-    shuffled.slice(0, quota.count).forEach((question) => {
-      used.add(question.id)
-      picked.push(question)
-    })
+  }
+  // BR-11：合法约束无解返回 200 + 空卷 + 原因，不部分生成
+  if (problems.length) {
+    return { questions: [], total_count: 0, conflict_reason: problems.join('；') }
   }
   return {
-    questions: picked.map((question) => ({ question, score: 10 })),
-    total_score: picked.length * 10,
+    questions: picked.map((question) => ({
+      id: question.id,
+      code: question.code,
+      question_type: question.question_type,
+      stem: question.stem,
+      options: uiOptionsToApi(question.options),
+      difficulty: question.difficulty,
+    })),
+    total_count: picked.length,
+    conflict_reason: null,
   }
 })
 
 route('POST', '/tests', (ctx) => {
-  requireRole(ctx, 'teacher', 'admin')
-  const courseId = String(ctx.body.course_id ?? '')
+  const teacher = requireRole(ctx, 'teacher', 'admin')
   const title = String(ctx.body.title ?? '').trim()
   const questionIds = normalizeAnswer(ctx.body.question_ids)
-  if (!db.courseById(courseId)) throw new MockError(404, '课程不存在')
+  const totalScore = num(ctx.body.total_score, 100)
   if (!title) throw new MockError(422, '试卷标题不能为空')
   if (!questionIds.length) throw new MockError(422, '试卷至少包含一道题')
+  const questions = questionIds
+    .map((id) => db.questionById(id))
+    .filter((question): question is Question => Boolean(question))
+  if (questions.length !== questionIds.length) throw new MockError(422, '存在无效题目')
+  const base = Math.floor(totalScore / questions.length)
+  const remainder = totalScore % questions.length
   const test = {
     id: db.nextId('t'),
-    course_id: courseId,
+    course_id: questions[0].course_id,
     title,
     status: 'draft' as const,
     question_ids: questionIds,
-    score: num(ctx.body.score, 10),
+    score: base,
     created_at: new Date().toISOString(),
   }
   db.tests.push(test)
-  return paperView(test)
+  db.appendAudit({
+    actor_id: teacher.id,
+    actor_name: teacher.display_name,
+    actor_role: 'teacher',
+    action: 'test.create',
+    object_type: 'test',
+    object_id: test.id,
+    result: 'success',
+    detail: `保存试卷草稿「${title}」`,
+    created_at: new Date().toISOString(),
+  })
+  return {
+    id: test.id,
+    title,
+    total_score: totalScore,
+    question_count: questions.length,
+    status: 'draft',
+    questions: questions.map((question, index) => ({
+      id: question.id,
+      question_id: question.id,
+      position: index + 1,
+      score: base + (index < remainder ? 1 : 0),
+      code: question.code,
+      question_type: question.question_type,
+      stem: question.stem,
+    })),
+  }
 })
 
 route('GET', '/tests', (ctx) => {
@@ -910,7 +1048,6 @@ route('POST', '/tests/:id/publish', (ctx) => {
   test.status = 'published'
   return paperView(test)
 })
-
 /* ------------------------------ 作答与判分 ------------------------------ */
 
 route('POST', '/attempts', (ctx) => {

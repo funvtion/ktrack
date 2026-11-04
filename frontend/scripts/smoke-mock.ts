@@ -46,8 +46,11 @@ const login = call('POST', '/api/v1/auth/login', {
   username: 'student_demo',
   password: 'KTrackDemo123!',
 })
-const loginData = login.data as { access_token: string; user: { roles: string[] } }
-check('学生登录成功', login.status === 200 && loginData.user.roles[0] === 'student')
+const loginData = login.data as { access_token: string; refresh_token: string }
+check(
+  '学生登录成功（只返回令牌，不含 user）',
+  login.status === 200 && Boolean(loginData.access_token) && !('user' in loginData),
+)
 
 const studentToken = loginData.access_token
 
@@ -58,7 +61,8 @@ const teacherLogin = call('POST', '/api/v1/auth/login', {
 const teacherToken = (teacherLogin.data as { access_token: string }).access_token
 
 const me = call('GET', '/api/v1/users/me', undefined, studentToken)
-check('GET /users/me 返回班级', Array.isArray((me.data as { classes: unknown[] }).classes))
+const meData = me.data as { roles: string[]; classes: unknown[] }
+check('GET /users/me 返回角色与班级', meData.roles.includes('student') && Array.isArray(meData.classes))
 
 const anonymous = call('GET', '/api/v1/users/me')
 check('未带令牌返回 401', anonymous.status === 401)
@@ -68,34 +72,41 @@ const roots = tree.data as { name: string; mastery: number | null; children: unk
 check('知识点树返回 3 个根节点', roots.length === 3, `实际 ${roots.length}`)
 check('学生视角带掌握度', typeof roots[0]?.mastery === 'number')
 
-const questions = call('GET', '/api/v1/questions?course_id=c-math&size=100', undefined, studentToken)
-const questionPage = questions.data as { total: number; items: { id: string }[] }
-check('题库返回 17 道题', questionPage.total === 17, `实际 ${questionPage.total}`)
+const questions = call('GET', '/api/v1/questions?course_id=c-math&page_size=100', undefined, studentToken)
+const questionPage = questions.data as { total: number; page_size: number; items: { id: string }[] }
+check('题库返回 17 道题（page_size 分页）', questionPage.total === 17 && questionPage.page_size === 100, `实际 ${questionPage.total}`)
 
 const impossible = call('POST', '/api/v1/tests/generate', {
-  course_id: 'c-math',
-  knowledge_ids: ['kp-ratio'],
-  quotas: [{ difficulty: 5, count: 9 }],
+  knowledge_point_id: 'kp-ratio',
+  difficulty_quotas: [{ difficulty: 5, count: 9 }],
 }, teacherToken)
 check(
-  '组卷无解返回 409 且说明缺口',
-  impossible.status === 409 && String((impossible.data as { detail: string }).detail).includes('不足'),
+  '组卷无解返回 200 + conflict_reason，且空卷（BR-11）',
+  impossible.status === 200 &&
+    (impossible.data as { questions: unknown[]; conflict_reason: string }).questions.length === 0 &&
+    String((impossible.data as { conflict_reason: string }).conflict_reason).includes('不足'),
   JSON.stringify(impossible.data),
 )
 
 const generated = call('POST', '/api/v1/tests/generate', {
-  course_id: 'c-math',
-  knowledge_ids: ['kp-linear', 'kp-quad', 'kp-alg'],
-  quotas: [
+  knowledge_point_id: 'kp-linear',
+  difficulty_quotas: [
     { difficulty: 1, count: 2 },
-    { difficulty: 2, count: 2 },
+    { difficulty: 2, count: 1 },
   ],
 }, teacherToken)
-const generatedData = generated.data as { questions: { question: { id: string } }[]; total_score: number }
-check('组卷成功且题量匹配', generated.status === 200 && generatedData.questions.length === 4)
-check('组卷总分 = 题量 × 10', generatedData.total_score === 40)
+const generatedData = generated.data as {
+  questions: { id: string }[]
+  total_count: number
+  conflict_reason: string | null
+}
+check(
+  '组卷成功且题量匹配',
+  generated.status === 200 && generatedData.total_count === 3 && generatedData.conflict_reason === null,
+)
+check('组卷结果无重复', new Set(generatedData.questions.map((q) => q.id)).size === generatedData.questions.length)
 
-const firstQuestionId = generatedData.questions[0].question.id
+const firstQuestionId = generatedData.questions[0].id
 
 const attempt = call(
   'POST',

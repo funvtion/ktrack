@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -10,7 +10,6 @@ import {
   type KnowledgeNode,
   type Question,
   type QuestionStats,
-  type QuestionType,
 } from '@/api'
 import { formatDate, questionTypeOptions } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
@@ -54,8 +53,7 @@ const knowledgeOptions = computed(() => {
 })
 
 const importVisible = ref(false)
-const importText = ref('')
-const importReport = ref<{ created: number; failed: { row: number; message: string }[] } | null>(null)
+const importReport = ref<{ total: number; created: number; errors: { row: number; error: string }[] } | null>(null)
 const importing = ref(false)
 
 const statOption = computed<EChartsOption>(() => {
@@ -63,7 +61,7 @@ const statOption = computed<EChartsOption>(() => {
   const levels = ['1', '2', '3', '4', '5']
   return {
     title: {
-      text: `难度分布${stats.value ? `（${stats.value.knowledge_name}）` : ''}`,
+      text: `难度分布${stats.value ? `（${stats.value.knowledge_point_name}）` : ''}`,
       left: 0,
       textStyle: { fontSize: 13, fontWeight: 600, color: '#56637a' },
     },
@@ -99,7 +97,7 @@ const statOption = computed<EChartsOption>(() => {
 })
 
 async function loadCourses(): Promise<void> {
-  const result = await courseApi.list({ page: 1, size: 50 })
+  const result = await courseApi.list({ page: 1, page_size: 50 })
   courses.value = result.items
   if (!filters.course_id && result.items.length) filters.course_id = result.items[0].id
 }
@@ -118,17 +116,19 @@ async function load(): Promise<void> {
   try {
     const result = await questionApi.list({
       page: page.value,
-      size: size.value,
+      page_size: size.value,
       course_id: filters.course_id || undefined,
-      knowledge_id: filters.knowledge_id || undefined,
+      knowledge_point_id: filters.knowledge_id || undefined,
       difficulty: filters.difficulty ? Number(filters.difficulty) : undefined,
       question_type: filters.question_type || undefined,
       status: filters.status || undefined,
-      keyword: filters.keyword || undefined,
+      code: filters.keyword.trim() || undefined,
     })
     rows.value = result.items
     total.value = result.total
-    stats.value = await questionApi.stats(filters.knowledge_id || undefined)
+    // 后端 stats 必须带 knowledge_point_id：未选知识点时用列表第一个
+    const statKp = filters.knowledge_id || knowledgeOptions.value[0]?.id
+    stats.value = statKp ? await questionApi.stats(statKp) : null
   } catch (err) {
     error.value = err instanceof Error ? err.message : '题库加载失败'
   } finally {
@@ -160,7 +160,15 @@ function goCreate(): void {
 }
 
 function goEdit(row: Question): void {
-  void router.push(`/teach/questions/${row.id}/edit`)
+  // 后端没有 GET /questions/{id}，编辑页靠 course_id + code 回查（C-02）
+  void router.push({
+    path: `/teach/questions/${row.id}/edit`,
+    query: { code: row.code, course_id: row.course_id },
+  })
+}
+
+function knowledgeName(question: Question): string {
+  return knowledgeOptions.value.find((item) => item.id === question.knowledge_point_id)?.label.trim() ?? '—'
 }
 
 function resetFilters(): void {
@@ -173,75 +181,22 @@ function resetFilters(): void {
   void load()
 }
 
-const typeAlias: Record<string, QuestionType> = {
-  单选题: 'single_choice',
-  多选题: 'multiple_choice',
-  判断题: 'true_false',
-  填空题: 'fill_blank',
-}
-
-function parseCsv(text: string): Record<string, unknown>[] {
-  const lines = text.split(/\r?\n/).filter((line) => line.trim())
-  if (lines.length < 2) return []
-  const header = lines[0].split(',').map((cell) => cell.trim())
-  return lines.slice(1).map((line) => {
-    const cells = line.split(',')
-    const row: Record<string, unknown> = {}
-    header.forEach((key, index) => {
-      row[key] = (cells[index] ?? '').trim()
-    })
-    return row
-  })
-}
-
-function rowToPayload(row: Record<string, unknown>): Record<string, unknown> {
-  const code = String(row.knowledge_code ?? '')
-  const knowledge = knowledgeOptions.value.find((item) => item.id === code || item.label.trim() === code)
-  const typeRaw = String(row.question_type ?? 'single_choice')
-  const questionType = typeAlias[typeRaw] ?? (typeRaw as QuestionType)
-  const answerRaw = String(row.answer ?? '')
-  const optionsRaw = String(row.options ?? '')
-  const options = optionsRaw
-    ? optionsRaw.split('|').map((part) => {
-        const [key, ...rest] = part.split(':')
-        return { key: key.trim(), text: rest.join(':').trim() }
-      })
-    : null
-
-  let correctAnswer: Record<string, unknown> = {}
-  if (questionType === 'multiple_choice') correctAnswer = { keys: answerRaw.split('|').map((item) => item.trim()) }
-  else if (questionType === 'true_false') correctAnswer = { value: answerRaw.trim() === '正确' || answerRaw.trim().toLowerCase() === 'true' }
-  else if (questionType === 'fill_blank') correctAnswer = { text: answerRaw }
-  else correctAnswer = { key: answerRaw.trim() }
-
-  return {
-    course_id: filters.course_id,
-    knowledge_point_id: knowledge?.id ?? '',
-    code: String(row.code ?? ''),
-    question_type: questionType,
-    stem: String(row.stem ?? ''),
-    options,
-    correct_answer: correctAnswer,
-    difficulty: Number(row.difficulty ?? 3),
-    status: 'draft',
-  }
-}
+const selectedFile = ref<File | null>(null)
 
 async function submitImport(): Promise<void> {
-  if (!importText.value.trim()) {
-    ElMessage.warning('请先粘贴 CSV 内容或选择文件')
+  if (!selectedFile.value) {
+    ElMessage.warning('请先选择 CSV 文件')
     return
   }
-  const parsed = parseCsv(importText.value)
-  if (!parsed.length) {
-    ElMessage.warning('没有解析到数据行（至少需要表头 + 1 行）')
+  if (!filters.course_id) {
+    ElMessage.warning('请先选择课程')
     return
   }
   importing.value = true
   try {
-    const report = await questionApi.importRows(parsed.map(rowToPayload))
+    const report = await questionApi.importFile(selectedFile.value, filters.course_id)
     importReport.value = report
-    ElMessage.success(`导入完成：成功 ${report.created} 行`)
+    ElMessage.success(`导入完成：成功 ${report.created} / ${report.total} 行`)
     await load()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '导入失败')
@@ -251,12 +206,13 @@ async function submitImport(): Promise<void> {
 }
 
 function downloadTemplate(): void {
+  // 列名与后端 CSV_COLUMNS 一致（C-02）
   const content = [
-    'code,knowledge_code,question_type,stem,difficulty,options,answer',
-    'Q-NEW-1,kp-linear,单选题,方程 x + 1 = 3 的解是？,1,A:x = 1|B:x = 2|C:x = 3,B',
-    'Q-NEW-2,kp-quad,多选题,下列属于一元二次方程的有？,4,A:x²=1|B:2x=1|C:x²+x=0,A|C',
-    'Q-NEW-3,kp-func,判断题,函数是一一对应的关系。,2,T:正确|F:错误,错误',
-    'Q-NEW-4,kp-alg,填空题,合并同类项 2a + 3a = ______。,2,,5a',
+    'question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty',
+    'single_choice,Q-NEW-1,方程 x + 1 = 3 的解是？,LINEAR,A. x = 1|B. x = 2|C. x = 3,B. x = 2,1',
+    'multiple_choice,Q-NEW-2,下列属于一元二次方程的有？,QUAD,A. x²=1|B. 2x=1|C. x²+x=0,A. x²=1|C. x²+x=0,4',
+    'true_false,Q-NEW-3,函数是一一对应的关系。,FUNC,,false,2',
+    'fill_blank,Q-NEW-4,合并同类项 2a + 3a = ______。,ALG,,5a,2',
   ].join('\n')
   const blob = new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -267,12 +223,11 @@ function downloadTemplate(): void {
   URL.revokeObjectURL(url)
 }
 
-async function onFileChange(event: Event): Promise<void> {
+function onFileChange(event: Event): void {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  importText.value = await file.text()
-  ElMessage.success(`已读取 ${file.name}`)
+  selectedFile.value = input.files?.[0] ?? null
+  importReport.value = null
+  if (selectedFile.value) ElMessage.success(`已选择 ${selectedFile.value.name}`)
 }
 
 watch(
@@ -317,6 +272,17 @@ onMounted(async () => {
         </el-button>
       </template>
     </PageHeader>
+
+    <el-alert
+      class="approval-alert"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="题库变更需管理员审批（BR-04/05），当前为原型"
+    >
+      审批与版本 API 尚未交付：本页的创建、编辑、停用直接调用题库接口，只用于联调与演示，
+      不代表正式审批流程。正式上线前教师操作应改为「提交申请」。
+    </el-alert>
 
     <div class="bank-layout">
       <section class="kt-card kt-card--pad">
@@ -365,7 +331,9 @@ onMounted(async () => {
               </template>
             </el-table-column>
             <el-table-column prop="stem" label="题干" min-width="280" show-overflow-tooltip />
-            <el-table-column prop="knowledge_name" label="知识点" width="130" />
+            <el-table-column label="知识点" width="130">
+              <template #default="{ row }">{{ knowledgeName(row) }}</template>
+            </el-table-column>
             <el-table-column label="题型" width="96">
               <template #default="{ row }">
                 <QuestionTypeTag :type="row.question_type" />
@@ -408,7 +376,7 @@ onMounted(async () => {
 
       <aside class="bank-side">
         <div class="kt-card kt-card--pad">
-          <EChart :option="statOption" :empty="!stats?.total" empty-text="当前筛选下没有题目" height="240px" />
+          <EChart :option="statOption" :empty="!Object.values(stats?.by_type ?? {}).some((count) => count > 0)" empty-text="当前筛选下没有题目" height="240px" />
         </div>
         <div class="kt-card kt-card--pad">
           <div class="kt-section-title">题型构成</div>
@@ -423,10 +391,11 @@ onMounted(async () => {
     </div>
 
     <el-dialog v-model="importVisible" title="批量导入题目" width="640px">
-      <el-alert type="info" :closable="false" show-icon class="import-alert" title="CSV 列：code, knowledge_code, question_type, stem, difficulty, options, answer">
+      <el-alert type="info" :closable="false" show-icon class="import-alert" title="CSV 列：question_type, code, stem, knowledge_point_code, options, correct_answer, difficulty">
         <div class="import-help">
-          <p>options 用 <span class="kt-mono">|</span> 分隔选项，写作 <span class="kt-mono">A:选项内容|B:选项内容</span>；</p>
-          <p>多选题 answer 用 <span class="kt-mono">|</span> 分隔；判断题 answer 填「正确 / 错误」；填空题 answer 填参考答案。</p>
+          <p>options 用 <span class="kt-mono">|</span> 分隔，写作 <span class="kt-mono">A. 选项内容|B. 选项内容</span>；</p>
+          <p>单选题 correct_answer 填完整选项文本；多选题用 <span class="kt-mono">|</span> 分隔；判断题填 <span class="kt-mono">true/false</span>；填空题填参考答案。</p>
+          <p>上传格式为 multipart（file + course_id），对应后端当前接口。</p>
         </div>
       </el-alert>
 
@@ -436,20 +405,19 @@ onMounted(async () => {
           <input type="file" accept=".csv,text/csv" @change="onFileChange" />
           <el-button size="small" text type="primary">选择 CSV 文件</el-button>
         </label>
+        <span class="kt-muted import-file-name">{{ selectedFile?.name ?? '未选择文件' }}</span>
       </div>
-
-      <el-input v-model="importText" type="textarea" :rows="8" placeholder="粘贴 CSV 内容，或点击上方选择文件" class="import-text" />
 
       <div v-if="importReport" class="import-report">
         <el-alert
-          :type="importReport.failed.length ? 'warning' : 'success'"
+          :type="importReport.errors.length ? 'warning' : 'success'"
           :closable="false"
           show-icon
-          :title="`成功 ${importReport.created} 行，失败 ${importReport.failed.length} 行`"
+          :title="`共 ${importReport.total} 行：成功 ${importReport.created} 行，失败 ${importReport.errors.length} 行`"
         />
-        <el-table v-if="importReport.failed.length" :data="importReport.failed" size="small" max-height="180">
+        <el-table v-if="importReport.errors.length" :data="importReport.errors" size="small" max-height="180">
           <el-table-column prop="row" label="行号" width="80" />
-          <el-table-column prop="message" label="错误原因" />
+          <el-table-column prop="error" label="错误原因" />
         </el-table>
       </div>
 
@@ -522,6 +490,10 @@ onMounted(async () => {
 }
 
 .import-alert {
+  margin-bottom: 14px;
+}
+
+.approval-alert {
   margin-bottom: 14px;
 }
 

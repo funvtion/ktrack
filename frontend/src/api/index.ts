@@ -1,4 +1,4 @@
-/**
+﻿/**
  * API 客户端统一出口。
  *
  * 页面只从这里 import，不直接碰 axios —— 这样 mock 开关、令牌注入、
@@ -12,5 +12,5 @@ export { attemptApi } from './attempts'
 export { learningApi } from './learning'
 export { adminApi } from './admin'
 export { ApiError, bindAuth, isMockMode } from './http'
-export type { GenerateResult, ImportReport as QuestionImportReport, QuestionQuery } from './questions'
+export type { GeneratedQuestion, GenerateResult, ImportReport as QuestionImportReport, QuestionQuery } from './questions'
 export type * from './types'

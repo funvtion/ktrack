@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { EChartsOption } from 'echarts'
@@ -150,7 +150,7 @@ async function load(): Promise<void> {
       const [classList, paperList, questionPage] = await Promise.all([
         classApi.list(),
         questionApi.papers(),
-        questionApi.list({ page: 1, size: 1 }),
+        questionApi.list({ page: 1, page_size: 1 }),
       ])
       classes.value = classList
       papers.value = paperList

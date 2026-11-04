@@ -44,13 +44,19 @@ async function submit(): Promise<void> {
   if (!valid) return
   submitting.value = true
   try {
-    await session.register({
+    const result = await session.register({
       username: form.username,
       password: form.password,
       display_name: form.display_name,
     })
-    ElMessage.success('注册成功，已自动登录')
-    await router.replace('/dashboard')
+    if (result === 'logged-in') {
+      ElMessage.success('注册成功，已自动登录')
+      await router.replace('/dashboard')
+    } else {
+      // 账号已创建但自动登录失败：明确告诉用户去登录，不要谎称已登录
+      ElMessage.warning('注册成功，但自动登录未完成，请使用新账号登录')
+      await router.replace({ name: 'login', query: { username: form.username } })
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '注册失败')
   } finally {

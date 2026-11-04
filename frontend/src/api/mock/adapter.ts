@@ -14,7 +14,16 @@ export const mockAdapter: AxiosAdapter = async (config) => {
   const authorization = headers.Authorization ?? headers.authorization
   const query = (config.params ?? {}) as Record<string, string>
 
-  const result = handleMock(method, url, config.data, query, authorization)
+  // 真实上传用 multipart（FormData），Mock 里先摊平成 JSON 再交给内存路由（C-02）
+  let body: unknown = config.data
+  if (typeof FormData !== 'undefined' && body instanceof FormData) {
+    const courseId = String(body.get('course_id') ?? '')
+    const file = body.get('file')
+    const csv = file instanceof Blob ? await file.text() : ''
+    body = { course_id: courseId, csv }
+  }
+
+  const result = handleMock(method, url, body, query, authorization)
 
   await new Promise((resolve) => {
     setTimeout(resolve, 180 + Math.round(Math.random() * 200))

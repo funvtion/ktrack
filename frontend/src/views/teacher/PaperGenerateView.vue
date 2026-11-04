@@ -5,140 +5,209 @@ import {
   courseApi,
   questionApi,
   type Course,
-  type DifficultyQuota,
-  type GenerateResult,
+  type GeneratedQuestion,
   type KnowledgeNode,
-  type PaperQuestion,
-  type TestPaper,
 } from '@/api'
-import { formatDate, questionTypeLabel } from '@/utils/format'
+import { questionTypeLabel } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import QuestionTypeTag from '@/components/QuestionTypeTag.vue'
+
+/**
+ * 组卷（BR-07～11 / C-03）：
+ * - 每个知识点一组配额，不再共用一组「选中知识点」的模糊配额；
+ * - 选中节点包含自身及后代；禁止同时配置祖先与后代；
+ * - 任一组无解即整卷失败（200 + conflict_reason），不部分生成；
+ * - 保存只提交整卷总分，每题分值由后端均摊（C-02）。
+ */
+
+interface QuotaGroup {
+  key: number
+  knowledge_id: string
+  quotas: { difficulty: number; count: number }[]
+}
+
+interface GeneratedRow {
+  question: GeneratedQuestion
+  knowledge_name: string
+}
 
 const loading = ref(true)
 const error = ref('')
 const courses = ref<Course[]>([])
 const tree = ref<KnowledgeNode[]>([])
-const papers = ref<TestPaper[]>([])
+const courseId = ref('')
 
-const form = reactive({
-  course_id: '',
-  knowledge_ids: [] as string[],
-  quotas: [
-    { difficulty: 1, count: 1 },
-    { difficulty: 2, count: 2 },
-    { difficulty: 3, count: 1 },
-    { difficulty: 4, count: 0 },
-    { difficulty: 5, count: 0 },
-  ] as DifficultyQuota[],
-})
-
+const groups = ref<QuotaGroup[]>([])
 const generating = ref(false)
 const generateError = ref('')
-const generated = ref<GenerateResult | null>(null)
-const totalCount = computed(() => form.quotas.reduce((sum, quota) => sum + Number(quota.count || 0), 0))
-const generatedCount = computed(() => generated.value?.questions.length ?? 0)
+const generated = ref<GeneratedRow[]>([])
 
 const saveVisible = ref(false)
 const saving = ref(false)
-const saveForm = reactive({ title: '', score: 10 })
+const saveForm = reactive({ title: '', total_score: 100 })
+
+let groupSeed = 0
 
 const knowledgeOptions = computed(() => {
-  const rows: { id: string; label: string }[] = []
-  const walk = (nodes: KnowledgeNode[], depth: number): void => {
+  const rows: { id: string; label: string; parentId: string | null }[] = []
+  const walk = (nodes: KnowledgeNode[], depth: number, parentId: string | null): void => {
     nodes.forEach((node) => {
-      rows.push({ id: node.id, label: `${'　'.repeat(depth)}${node.name}` })
-      walk(node.children, depth + 1)
+      rows.push({ id: node.id, label: `${'　'.repeat(depth)}${node.name}`, parentId })
+      walk(node.children, depth + 1, node.id)
     })
   }
-  walk(tree.value, 0)
+  walk(tree.value, 0, null)
   return rows
 })
 
-const difficultyLabel: Record<number, string> = {
-  1: '1 星 · 基础',
-  2: '2 星 · 较易',
-  3: '3 星 · 中等',
-  4: '4 星 · 较难',
-  5: '5 星 · 挑战',
+const parentMap = computed(() => {
+  const map = new Map<string, string | null>()
+  knowledgeOptions.value.forEach((option) => map.set(option.id, option.parentId))
+  return map
+})
+
+function ancestorsOf(id: string): string[] {
+  const result: string[] = []
+  let current = parentMap.value.get(id) ?? null
+  while (current) {
+    result.push(current)
+    current = parentMap.value.get(current) ?? null
+  }
+  return result
+}
+
+function nameOf(id: string): string {
+  return knowledgeOptions.value.find((option) => option.id === id)?.label.trim() ?? id
+}
+
+function newGroup(): QuotaGroup {
+  groupSeed += 1
+  return {
+    key: groupSeed,
+    knowledge_id: '',
+    quotas: [
+      { difficulty: 1, count: 1 },
+      { difficulty: 2, count: 1 },
+      { difficulty: 3, count: 0 },
+      { difficulty: 4, count: 0 },
+      { difficulty: 5, count: 0 },
+    ],
+  }
+}
+
+const groupTotal = computed(() =>
+  groups.value.reduce(
+    (sum, group) => sum + group.quotas.reduce((inner, quota) => inner + Number(quota.count || 0), 0),
+    0,
+  ),
+)
+
+/** 添加分组时排除已被其它分组占用的祖先/后代（BR-08） */
+function canSelect(knowledgeId: string, currentKey: number): boolean {
+  return groups.value
+    .filter((group) => group.key !== currentKey && group.knowledge_id)
+    .every((group) => {
+      const used = group.knowledge_id
+      return (
+        used !== knowledgeId &&
+        !ancestorsOf(knowledgeId).includes(used) &&
+        !ancestorsOf(used).includes(knowledgeId)
+      )
+    })
+}
+
+function addGroup(): void {
+  groups.value.push(newGroup())
+}
+
+function removeGroup(key: number): void {
+  groups.value = groups.value.filter((group) => group.key !== key)
+  if (!groups.value.length) groups.value.push(newGroup())
+}
+
+function onSelectKnowledge(group: QuotaGroup, value: string): void {
+  if (value && !canSelect(value, group.key)) {
+    ElMessage.error('该知识点与已配置的分组存在祖先/后代关系（BR-08），请先移除重叠分组')
+    return
+  }
+  group.knowledge_id = value
+  generated.value = []
+  generateError.value = ''
 }
 
 async function loadCourses(): Promise<void> {
-  const result = await courseApi.list({ page: 1, size: 50 })
+  const result = await courseApi.list({ page: 1, page_size: 50 })
   courses.value = result.items
-  if (!form.course_id && result.items.length) form.course_id = result.items[0].id
+  if (!courseId.value && result.items.length) courseId.value = result.items[0].id
 }
 
 async function loadTree(): Promise<void> {
-  if (!form.course_id) {
-    tree.value = []
-    return
-  }
-  tree.value = await courseApi.tree(form.course_id)
-}
-
-async function loadPapers(): Promise<void> {
-  papers.value = await questionApi.papers(form.course_id)
+  tree.value = courseId.value ? await courseApi.tree(courseId.value) : []
 }
 
 async function generate(): Promise<void> {
-  if (!form.knowledge_ids.length) {
-    ElMessage.warning('至少选择一个知识点')
+  const usable = groups.value.filter((group) => group.knowledge_id)
+  if (!usable.length) {
+    ElMessage.warning('请先选择知识点')
     return
   }
-  if (!totalCount.value) {
-    ElMessage.warning('题量不能为 0')
+  const empty = usable.find((group) =>
+    group.quotas.every((quota) => Number(quota.count || 0) === 0),
+  )
+  if (empty) {
+    ElMessage.warning(`请为「${nameOf(empty.knowledge_id)}」设置至少一个难度配额`)
     return
   }
+
   generating.value = true
   generateError.value = ''
-  generated.value = null
+  generated.value = []
   try {
-    generated.value = await questionApi.generate({
-      course_id: form.course_id,
-      knowledge_ids: form.knowledge_ids,
-      quotas: form.quotas.filter((quota) => quota.count > 0),
-    })
-    ElMessage.success(`已生成 ${generated.value.questions.length} 道题`)
+    const rows: GeneratedRow[] = []
+    for (const group of usable) {
+      const quotas = group.quotas
+        .filter((quota) => Number(quota.count || 0) > 0)
+        .map((quota) => ({ difficulty: quota.difficulty, count: Number(quota.count) }))
+      const result = await questionApi.generate(group.knowledge_id, quotas)
+      if (result.conflict_reason) {
+        // BR-11：任一组无解 → 整卷不生成，不保留前面的部分结果
+        generated.value = []
+        generateError.value = `「${nameOf(group.knowledge_id)}」：${result.conflict_reason}`
+        return
+      }
+      rows.push(
+        ...result.questions.map((question) => ({
+          question,
+          knowledge_name: nameOf(group.knowledge_id),
+        })),
+      )
+    }
+    generated.value = rows
+    if (!rows.length) generateError.value = '组卷结果为空，请检查配额'
   } catch (err) {
+    generated.value = []
     generateError.value = err instanceof Error ? err.message : '组卷失败'
   } finally {
     generating.value = false
   }
 }
 
-function applyPreset(kind: 'basic' | 'mixed' | 'hard'): void {
-  const preset: Record<typeof kind, number[]> = {
-    basic: [3, 4, 1, 0, 0],
-    mixed: [1, 2, 2, 1, 0],
-    hard: [0, 1, 2, 2, 1],
-  }
-  form.quotas.forEach((quota, index) => {
-    quota.count = preset[kind][index] ?? 0
-  })
-}
-
-function removeQuestion(item: PaperQuestion): void {
-  if (!generated.value) return
-  generated.value.questions = generated.value.questions.filter(
-    (row) => row.question.id !== item.question.id,
-  )
-  generated.value.total_score = generated.value.questions.reduce((sum, row) => sum + row.score, 0)
+function removeQuestion(questionId: string): void {
+  generated.value = generated.value.filter((row) => row.question.id !== questionId)
 }
 
 function openSave(): void {
-  if (!generated.value?.questions.length) {
+  if (!generated.value.length) {
     ElMessage.warning('先生成题目')
     return
   }
   saveForm.title = `${new Date().toLocaleDateString('zh-CN')} 自动组卷`
-  saveForm.score = generated.value.questions[0]?.score ?? 10
+  saveForm.total_score = generated.value.length * 10
   saveVisible.value = true
 }
 
 async function savePaper(): Promise<void> {
-  if (!generated.value) return
   if (!saveForm.title.trim()) {
     ElMessage.warning('请填写试卷标题')
     return
@@ -146,14 +215,13 @@ async function savePaper(): Promise<void> {
   saving.value = true
   try {
     const paper = await questionApi.savePaper({
-      course_id: form.course_id,
       title: saveForm.title.trim(),
-      question_ids: generated.value.questions.map((item) => item.question.id),
-      score: saveForm.score,
+      question_ids: generated.value.map((row) => row.question.id),
+      total_score: Number(saveForm.total_score),
     })
-    ElMessage.success(`试卷「${paper.title}」已保存为草稿`)
+    ElMessage.success(`已保存草稿「${paper.title}」：${paper.question_count} 题 / ${paper.total_score} 分`)
     saveVisible.value = false
-    await loadPapers()
+    generated.value = []
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
   } finally {
@@ -161,32 +229,20 @@ async function savePaper(): Promise<void> {
   }
 }
 
-async function publish(paper: TestPaper): Promise<void> {
-  try {
-    await questionApi.publish(paper.id)
-    paper.status = 'published'
-    ElMessage.success('试卷已发布，学生端可见')
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '发布失败')
-  }
-}
-
-watch(
-  () => form.course_id,
-  async () => {
-    form.knowledge_ids = []
-    generated.value = null
-    generateError.value = ''
-    await Promise.all([loadTree(), loadPapers()])
-  },
-)
+watch(courseId, async () => {
+  groups.value = [newGroup()]
+  generated.value = []
+  generateError.value = ''
+  await loadTree()
+})
 
 async function init(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
     await loadCourses()
-    await Promise.all([loadTree(), loadPapers()])
+    await loadTree()
+    groups.value = [newGroup()]
   } catch (err) {
     error.value = err instanceof Error ? err.message : '初始化失败'
   } finally {
@@ -199,56 +255,70 @@ onMounted(init)
 
 <template>
   <div class="kt-page">
-    <PageHeader title="组卷与试卷" subtitle="按知识点集合 + 难度分布自动抽题，同条件同种子结果稳定；无解时明确告知缺口，不放宽条件硬凑。">
+    <PageHeader
+      title="组卷与试卷"
+      subtitle="按知识点分组配置难度配额：每组只抽该知识点（含后代）的已发布题，整卷无重复。任一组无解则整卷不生成。"
+    >
       <template #actions>
-        <el-select v-model="form.course_id" class="course-select">
+        <el-select v-model="courseId" class="course-select">
           <el-option v-for="course in courses" :key="course.id" :label="course.name" :value="course.id" />
         </el-select>
       </template>
     </PageHeader>
 
     <AsyncState :loading="loading" :error="error" @retry="init">
+      <el-alert
+        class="freeze-alert"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="保存只生成草稿；发布流程（BR-12～16）尚未交付"
+      >
+        后端暂无「发布到教学班 / 题目版本快照」接口。本页可以组卷并保存草稿，
+        发布按钮不可用，避免把未交付流程当作已完成。
+      </el-alert>
+
       <div class="paper-layout">
         <section class="kt-card kt-card--pad">
-          <div class="kt-section-title">组卷条件</div>
+          <div class="section-label">
+            知识点分组
+            <span class="kt-muted">合计 {{ groupTotal }} 题</span>
+          </div>
 
-          <el-form label-position="top">
-            <el-form-item label="知识点范围">
-              <el-select
-                v-model="form.knowledge_ids"
-                multiple
-                filterable
-                collapse-tags
-                collapse-tags-tooltip
-                placeholder="选择一个或多个知识点"
-                class="full"
-              >
-                <el-option v-for="item in knowledgeOptions" :key="item.id" :label="item.label" :value="item.id" />
-              </el-select>
-            </el-form-item>
+          <div class="group-list">
+            <div v-for="group in groups" :key="group.key" class="group-card">
+              <div class="group-head">
+                <el-select
+                  :model-value="group.knowledge_id"
+                  placeholder="选择知识点"
+                  filterable
+                  class="group-select"
+                  @update:model-value="(value: string) => onSelectKnowledge(group, value)"
+                >
+                  <el-option
+                    v-for="option in knowledgeOptions"
+                    :key="option.id"
+                    :label="option.label"
+                    :value="option.id"
+                    :disabled="!canSelect(option.id, group.key)"
+                  />
+                </el-select>
+                <span class="kt-muted group-subtotal">
+                  {{ group.quotas.reduce((sum, quota) => sum + Number(quota.count || 0), 0) }} 题
+                </span>
+                <el-button text type="danger" size="small" @click="removeGroup(group.key)">移除</el-button>
+              </div>
 
-            <div class="section-label">
-              难度分布
-              <span class="kt-muted">合计 {{ totalCount }} 题</span>
-            </div>
-
-            <div class="quota-list">
-              <div v-for="quota in form.quotas" :key="quota.difficulty" class="quota-row">
-                <span class="quota-label">{{ difficultyLabel[quota.difficulty] }}</span>
-                <el-input-number v-model="quota.count" :min="0" :max="20" size="small" />
+              <div class="quota-list">
+                <div v-for="quota in group.quotas" :key="quota.difficulty" class="quota-row">
+                  <span class="quota-label">难度 {{ quota.difficulty }}</span>
+                  <el-input-number v-model="quota.count" :min="0" :max="20" size="small" />
+                </div>
               </div>
             </div>
+          </div>
 
-            <div class="presets">
-              <el-button size="small" @click="applyPreset('basic')">基础卷</el-button>
-              <el-button size="small" @click="applyPreset('mixed')">综合卷</el-button>
-              <el-button size="small" @click="applyPreset('hard')">拔高卷</el-button>
-            </div>
-
-            <el-button type="primary" class="generate-btn" :loading="generating" @click="generate">
-              <el-icon><MagicStick /></el-icon>生成题目
-            </el-button>
-          </el-form>
+          <el-button class="add-group" @click="addGroup">+ 添加知识点分组</el-button>
 
           <el-alert
             v-if="generateError"
@@ -256,86 +326,57 @@ onMounted(init)
             :closable="false"
             show-icon
             class="generate-error"
-            title="组卷无解"
-            :description="`${generateError} 建议：放宽难度分布、增加知识点范围，或先补齐题库。`"
+            title="整卷未生成"
+            :description="`${generateError} 建议：放宽该组难度配额或先补齐题库；系统不会返回部分结果。`"
           />
+
+          <el-button type="primary" class="generate-btn" :loading="generating" @click="generate">
+            <el-icon><MagicStick /></el-icon>生成整卷
+          </el-button>
         </section>
 
         <section class="kt-card kt-card--pad">
           <div class="result-head">
-            <div class="kt-section-title">生成结果</div>
-            <div v-if="generated" class="result-meta">
-              <el-tag size="small" type="success">{{ generatedCount }} 题</el-tag>
-              <el-tag size="small" type="warning">总分 {{ generated.total_score }}</el-tag>
-              <el-button size="small" type="primary" @click="openSave">保存为试卷</el-button>
+            <div class="kt-section-title">组卷结果</div>
+            <div v-if="generated.length" class="result-meta">
+              <el-tag size="small" type="success">{{ generated.length }} 题</el-tag>
+              <el-button size="small" type="primary" @click="openSave">保存草稿</el-button>
             </div>
           </div>
 
-          <el-empty v-if="!generated" description="设置条件后点击「生成题目」" :image-size="90" />
+          <el-empty v-if="!generated.length" description="设置分组与配额后点击「生成整卷」" :image-size="90" />
           <div v-else class="generated-list">
-            <div v-for="(item, index) in generated.questions" :key="item.question.id" class="generated-item">
+            <div v-for="(row, index) in generated" :key="row.question.id" class="generated-item">
               <span class="generated-item__index">{{ index + 1 }}</span>
               <div class="generated-item__body">
                 <div class="generated-item__meta">
-                  <QuestionTypeTag :type="item.question.question_type" />
-                  <el-tag size="small" effect="plain" type="info">{{ item.question.knowledge_name }}</el-tag>
-                  <el-tag size="small" effect="plain">难度 {{ item.question.difficulty }}</el-tag>
-                  <span class="kt-muted">{{ questionTypeLabel[item.question.question_type] }} · {{ item.score }} 分</span>
+                  <QuestionTypeTag :type="row.question.question_type" />
+                  <el-tag size="small" effect="plain" type="info">{{ row.knowledge_name }}</el-tag>
+                  <el-tag size="small" effect="plain">难度 {{ row.question.difficulty }}</el-tag>
+                  <span class="kt-muted">{{ questionTypeLabel[row.question.question_type] }}</span>
                 </div>
-                <p class="generated-item__stem">{{ item.question.stem }}</p>
+                <p class="generated-item__stem">{{ row.question.stem }}</p>
               </div>
-              <el-button text size="small" type="danger" @click="removeQuestion(item)">移除</el-button>
+              <el-button text size="small" type="danger" @click="removeQuestion(row.question.id)">移除</el-button>
             </div>
           </div>
         </section>
       </div>
-
-      <section class="kt-card kt-card--pad papers-section">
-        <div class="kt-section-title">本课程试卷</div>
-        <el-empty v-if="!papers.length" description="还没有试卷" :image-size="80" />
-        <el-table v-else :data="papers" size="default">
-          <el-table-column prop="title" label="试卷" min-width="220" show-overflow-tooltip />
-          <el-table-column label="题量" width="90">
-            <template #default="{ row }">{{ row.question_count }}</template>
-          </el-table-column>
-          <el-table-column label="总分" width="90">
-            <template #default="{ row }">{{ row.total_score }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.status === 'published' ? 'success' : 'info'">
-                {{ row.status === 'published' ? '已发布' : '草稿' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="创建时间" width="120">
-            <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
-            <template #default="{ row }">
-              <el-button v-if="row.status !== 'published'" text size="small" type="primary" @click="publish(row)">
-                发布
-              </el-button>
-              <span v-else class="kt-muted">学生可见</span>
-            </template>
-          </el-table-column>
-        </el-table>
-      </section>
     </AsyncState>
 
-    <el-dialog v-model="saveVisible" title="保存试卷" width="420px">
+    <el-dialog v-model="saveVisible" title="保存试卷草稿" width="440px">
       <el-form label-position="top">
         <el-form-item label="试卷标题">
           <el-input v-model="saveForm.title" placeholder="例如：一元一次方程 · 单元测" />
         </el-form-item>
-        <el-form-item label="每题分值">
-          <el-input-number v-model="saveForm.score" :min="1" :max="100" />
-          <span class="kt-muted score-hint">总分 = {{ generatedCount }} × {{ saveForm.score }} = {{ generatedCount * saveForm.score }}</span>
+        <el-form-item label="整卷总分（每题分值由后端均摊）">
+          <el-input-number v-model="saveForm.total_score" :min="1" :max="1000" />
+          <span class="kt-muted score-hint">{{ generated.length }} 题，约 {{ (saveForm.total_score / Math.max(1, generated.length)).toFixed(1) }} 分/题</span>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="saveVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="savePaper">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="savePaper">保存草稿</el-button>
       </template>
     </el-dialog>
   </div>
@@ -346,15 +387,18 @@ onMounted(init)
   width: 220px;
 }
 
-.paper-layout {
-  display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+.freeze-alert {
   margin-bottom: 16px;
 }
 
-@media (max-width: 1000px) {
+.paper-layout {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
   .paper-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -367,43 +411,64 @@ onMounted(init)
   font-size: 13px;
   font-weight: 600;
   color: var(--kt-text-secondary);
-  margin: 6px 0 10px;
+  margin-bottom: 12px;
+}
+
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-card {
+  padding: 12px;
+  border: 1px solid var(--kt-border);
+  border-radius: 11px;
+  background: #fbfcfe;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.group-select {
+  flex: 1;
+}
+
+.group-subtotal {
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .quota-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 14px;
+  gap: 6px;
 }
 
 .quota-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
-  border: 1px solid var(--kt-border);
-  border-radius: 9px;
-  background: #fbfcfe;
-}
-
-.quota-label {
   font-size: 12.5px;
   color: var(--kt-text-secondary);
 }
 
-.presets {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 16px;
+.add-group {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.generate-error {
+  margin-top: 14px;
 }
 
 .generate-btn {
   width: 100%;
-}
-
-.generate-error {
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .result-head {
@@ -411,7 +476,7 @@ onMounted(init)
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  margin-bottom: 8px;
 }
 
 .result-meta {
@@ -421,13 +486,11 @@ onMounted(init)
 }
 
 .generated-list {
-  margin-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 520px;
+  max-height: 560px;
   overflow-y: auto;
-  padding-right: 4px;
 }
 
 .generated-item {
@@ -472,16 +535,8 @@ onMounted(init)
   line-height: 1.7;
 }
 
-.papers-section {
-  margin-bottom: 24px;
-}
-
 .score-hint {
   margin-left: 12px;
   font-size: 12px;
-}
-
-.full {
-  width: 100%;
 }
 </style>

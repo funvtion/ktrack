@@ -25,14 +25,14 @@ export type ProviderName = 'template' | 'cassette' | 'openai'
 
 export interface PageQuery {
   page?: number
-  size?: number
+  page_size?: number
 }
 
 export interface Page<T> {
   items: T[]
   total: number
   page: number
-  size: number
+  page_size: number
 }
 
 /* ------------------------------ 身份与班级 ------------------------------ */
@@ -42,8 +42,9 @@ export interface User {
   username: string
   display_name: string
   roles: Role[]
-  is_active: boolean
-  created_at: string
+  /** 后端 UserOut 不返回这两个字段，仅 Mock/管理端列表额外提供 */
+  is_active?: boolean
+  created_at?: string
 }
 
 export interface ClassBrief {
@@ -68,12 +69,15 @@ export interface RegisterPayload {
   display_name: string
 }
 
+/** 后端 POST /auth/login 与 /auth/refresh 只返回令牌，不含用户资料（C-01） */
 export interface TokenPair {
   access_token: string
   refresh_token: string
   token_type: 'bearer'
-  user: SessionUser
 }
+
+/** 后端 POST /auth/register 返回 UserOut（含 classes），不签发令牌（C-01） */
+export type RegisterResult = SessionUser
 
 export interface ClassGroup {
   id: string
@@ -151,34 +155,38 @@ export interface Question {
   id: string
   course_id: string
   knowledge_point_id: string
-  knowledge_name: string
+  /** 后端 QuestionOut 不含知识点名称，由页面用知识点树补全（C-02） */
+  knowledge_name?: string
   code: string
   question_type: QuestionType
   stem: string
+  /** UI 形态：由 api/questions.ts 与后端 options.choices 互转 */
   options: QuestionOption[] | null
-  /** 单选题为 {key}，多选题为 {keys[]}，判断题 {value}，填空 {text} */
+  /** UI 形态：由 api/questions.ts 与后端 choice/choices/answer/text 互转 */
   correct_answer: Record<string, unknown>
   difficulty: number
   status: QuestionStatus
   created_at: string
 }
 
+/** 与后端 QuestionIn 对齐的请求体（C-02） */
 export interface QuestionPayload {
   course_id: string
   knowledge_point_id: string
   code: string
   question_type: QuestionType
   stem: string
-  options: QuestionOption[] | null
+  options: { choices: string[] } | null
   correct_answer: Record<string, unknown>
   difficulty: number
-  status: QuestionStatus
 }
 
+/** 与后端 QuestionUpdateIn 对齐：不含 course_id 与 status */
+export type QuestionUpdatePayload = Omit<QuestionPayload, 'course_id'>
+
 export interface QuestionStats {
-  knowledge_id: string
-  knowledge_name: string
-  total: number
+  knowledge_point_id: string
+  knowledge_point_name: string
   by_difficulty: Record<string, number>
   by_type: Record<string, number>
 }
@@ -188,10 +196,10 @@ export interface DifficultyQuota {
   count: number
 }
 
+/** 与后端 TestGenerateIn 对齐：一个知识点 + 该知识点的难度配额（C-02/C-03） */
 export interface GeneratePaperPayload {
-  course_id: string
-  knowledge_ids: string[]
-  quotas: DifficultyQuota[]
+  knowledge_point_id: string
+  difficulty_quotas: DifficultyQuota[]
 }
 
 export interface TestPaper {

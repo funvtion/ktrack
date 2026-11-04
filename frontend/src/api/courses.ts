@@ -1,4 +1,4 @@
-import { del, get, post, put } from './http'
+﻿import { del, get, post, put } from './http'
 import type {
   Course,
   KnowledgeNode,
@@ -10,6 +10,7 @@ import type {
 export interface CourseQuery {
   page?: number
   size?: number
+  page_size?: number
   keyword?: string
 }
 
