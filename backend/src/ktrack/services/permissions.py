@@ -29,11 +29,13 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import CursorResult, delete, insert, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.expression import ColumnElement
 
 from ..db.models import ClassGroup, ClassTeacher, Course, User
 
@@ -133,9 +135,8 @@ async def is_class_teacher(session: AsyncSession, *, class_id: UUID, teacher_id:
 async def lock_class(session: AsyncSession, *, class_id: UUID) -> None:
     """在事务内锁定教学班行（PostgreSQL ``SELECT ... FOR UPDATE``）。
 
-    所有以本班授课关系为授权依据的写操作（增删授课教师、生成/作废邀请码、移除
-    成员）都先取该锁再鉴权，使撤权与授权串行：撤权事务提交后，等待中的请求重新
-    读取关系即得到 403，不会继续写入。SQLite 不支持行锁，测试环境自动忽略。
+    保留给需要整段临界区的调用方（例如建班后初始化多张关联表）；授课关系的增删
+    不使用它，改由写入语句内嵌授权条件实现，避免撤权请求被长事务阻塞。
     """
     await session.execute(select(ClassGroup.id).where(ClassGroup.id == class_id).with_for_update())
 
@@ -160,8 +161,16 @@ async def add_class_teacher(
     class_id: UUID,
     teacher_id: UUID,
     created_by: UUID,
+    actor_id: UUID | None = None,
+    require_authorization: bool = True,
 ) -> bool:
-    """建立班级授课关系；已存在返回 False（幂等，不抛错）。"""
+    """建立班级授课关系；已存在返回 False（幂等，不抛错）。
+
+    授权判定与写入是同一条原子语句：仅当操作者在本班的授课关系在插入那一刻仍然
+    存在时才插入，因此「鉴权通过 → 管理员撤权 → 写入」的并发交错不会继续落库
+    （D 验收 `test_revocation_blocks_inflight_grant`）。无权限抛 403；管理员路径
+    传 ``require_authorization=False``。``actor_id`` 在需要授权时必须提供。
+    """
     existing = await session.scalar(
         select(ClassTeacher.teacher_id).where(
             ClassTeacher.class_id == class_id,
@@ -170,30 +179,65 @@ async def add_class_teacher(
     )
     if existing is not None:
         return False
-    session.add(
-        ClassTeacher(
-            class_id=class_id,
-            teacher_id=teacher_id,
-            created_by=created_by,
+    table = ClassTeacher.__table__
+    allowed: ColumnElement[bool]
+    if require_authorization:
+        if actor_id is None:
+            raise ValueError("actor_id is required when authorization is enforced")
+        allowed = (
+            select(ClassTeacher.teacher_id)
+            .where(
+                ClassTeacher.class_id == class_id,
+                ClassTeacher.teacher_id == actor_id,
+            )
+            .exists()
         )
+    else:
+        allowed = true()
+    stmt = insert(ClassTeacher).from_select(
+        ["class_id", "teacher_id", "created_by"],
+        select(
+            literal(class_id, type_=table.c.class_id.type),
+            literal(teacher_id, type_=table.c.teacher_id.type),
+            literal(created_by, type_=table.c.created_by.type),
+        ).where(allowed),
     )
-    await session.flush()
+    result = cast(CursorResult[Any], await session.execute(stmt))
+    if (result.rowcount or 0) == 0:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     return True
 
 
-async def remove_class_teacher(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> bool:
-    """解除班级授课关系；不存在返回 False。"""
-    row = await session.scalar(
-        select(ClassTeacher).where(
-            ClassTeacher.class_id == class_id,
-            ClassTeacher.teacher_id == teacher_id,
-        )
+async def remove_class_teacher(
+    session: AsyncSession,
+    *,
+    class_id: UUID,
+    teacher_id: UUID,
+    actor_id: UUID | None = None,
+    require_authorization: bool = True,
+) -> bool:
+    """解除班级授课关系；关系不存在或操作者当时已失权都返回 False。
+
+    删除语句内嵌「操作者授课关系仍存在」的条件，与 :func:`add_class_teacher`
+    遵守同一并发规则：撤权完成后，同事务快照内的原位写入不会通过。
+    """
+    stmt = delete(ClassTeacher).where(
+        ClassTeacher.class_id == class_id,
+        ClassTeacher.teacher_id == teacher_id,
     )
-    if row is None:
-        return False
-    await session.delete(row)
-    await session.flush()
-    return True
+    if require_authorization:
+        if actor_id is None:
+            raise ValueError("actor_id is required when authorization is enforced")
+        stmt = stmt.where(
+            select(ClassTeacher.teacher_id)
+            .where(
+                ClassTeacher.class_id == class_id,
+                ClassTeacher.teacher_id == actor_id,
+            )
+            .exists()
+        )
+    result = cast(CursorResult[Any], await session.execute(stmt))
+    return bool(result.rowcount)
 
 
 async def backfill_class_teachers(session: AsyncSession) -> int:
@@ -211,6 +255,7 @@ async def backfill_class_teachers(session: AsyncSession) -> int:
             class_id=class_group.id,
             teacher_id=class_group.teacher_id,
             created_by=class_group.teacher_id,
+            require_authorization=False,  # 升级回填不是授权请求，不要求操作者关系
         ):
             added += 1
     if added:

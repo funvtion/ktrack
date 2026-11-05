@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, get_current_user, require_roles
 from ..db import get_session
-from ..db.models import RoleName, UserRole
+from ..db.models import ClassTeacher, RoleName, UserRole
 from ..services import auth as auth_service
 from ..services import permissions as permissions_service
 from .common import parse_uuid
@@ -118,11 +118,11 @@ async def _class_teacher_manager(
 ) -> None:
     """管理员或本班已有授课教师可管理本班授课关系；其他身份 403。
 
-    先锁本班行再鉴权，使管理员撤权与教师授权串行：撤权提交后本请求重新判定即
-    403，不会在失权状态下继续写入（D 验收「并发撤权」项）。
+    这里做入口快速拒绝；真正的并发保护由写入语句内嵌的同权条件完成
+    （见 ``permissions.add_class_teacher`` / ``remove_class_teacher``），
+    保证撤权完成后不会再写入。
     """
     class_uuid = parse_uuid(class_id)
-    await permissions_service.lock_class(session, class_id=class_uuid)
     if "admin" not in actor.roles and not await permissions_service.is_class_teacher(
         session, class_id=class_uuid, teacher_id=actor.user_id
     ):
@@ -157,6 +157,8 @@ async def add_class_teacher(
         class_id=class_uuid,
         teacher_id=payload.teacher_id,
         created_by=teacher.user_id,
+        actor_id=teacher.user_id,
+        require_authorization="admin" not in teacher.roles,
     )
     if not added:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="already a class teacher")
@@ -178,9 +180,24 @@ async def remove_class_teacher(
     teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> None:
     await _class_teacher_manager(session, class_id=class_id, actor=teacher)
+    class_uuid = parse_uuid(class_id)
+    target_uuid = parse_uuid(teacher_id)
     removed = await permissions_service.remove_class_teacher(
-        session, class_id=parse_uuid(class_id), teacher_id=parse_uuid(teacher_id)
+        session,
+        class_id=class_uuid,
+        teacher_id=target_uuid,
+        actor_id=teacher.user_id,
+        require_authorization="admin" not in teacher.roles,
     )
     if not removed:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not a class teacher")
+        # 关系存在但操作者此刻已失权 → 403；目标关系本身不存在 → 404
+        still_there = await session.scalar(
+            select(ClassTeacher.teacher_id).where(
+                ClassTeacher.class_id == class_uuid,
+                ClassTeacher.teacher_id == target_uuid,
+            )
+        )
+        if still_there is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not a class teacher")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     await session.commit()

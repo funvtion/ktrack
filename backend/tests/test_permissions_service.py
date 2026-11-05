@@ -155,10 +155,17 @@ class TestBackfill:
         )
         await session.commit()
         await perm.add_class_teacher(
-            session, class_id=NEW_CLASS_ID, teacher_id=ANOTHER_TEACHER_ID, created_by=TEACHER_ID
+            session,
+            class_id=NEW_CLASS_ID,
+            teacher_id=ANOTHER_TEACHER_ID,
+            created_by=TEACHER_ID,
+            require_authorization=False,
         )
         assert await perm.remove_class_teacher(
-            session, class_id=NEW_CLASS_ID, teacher_id=ANOTHER_TEACHER_ID
+            session,
+            class_id=NEW_CLASS_ID,
+            teacher_id=ANOTHER_TEACHER_ID,
+            require_authorization=False,
         )
         await seed_database(session)
         # 业务班被撤销的关系不会被 seed 恢复
@@ -175,7 +182,11 @@ class TestTeachRelations:
         # 同班第二位教师：班级—教师多对多（A-01）
         assert (
             await perm.add_class_teacher(
-                session, class_id=CLASS_ID, teacher_id=ANOTHER_TEACHER_ID, created_by=TEACHER_ID
+                session,
+                class_id=CLASS_ID,
+                teacher_id=ANOTHER_TEACHER_ID,
+                created_by=TEACHER_ID,
+                require_authorization=False,
             )
             is True
         )
@@ -219,7 +230,11 @@ class TestTeachRelations:
         )
         await session.commit()
         await perm.add_class_teacher(
-            session, class_id=NEW_CLASS_ID, teacher_id=TEACHER_ID, created_by=TEACHER_ID
+            session,
+            class_id=NEW_CLASS_ID,
+            teacher_id=TEACHER_ID,
+            created_by=TEACHER_ID,
+            require_authorization=False,
         )
         courses = await perm.list_teaching_courses(session, teacher_id=TEACHER_ID)
         assert {c["course_id"] for c in courses} == {COURSE_ID, NEW_COURSE_ID}
@@ -227,14 +242,20 @@ class TestTeachRelations:
     async def test_add_duplicate_is_false(self, session: AsyncSession) -> None:
         assert (
             await perm.add_class_teacher(
-                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, created_by=TEACHER_ID
+                session,
+                class_id=CLASS_ID,
+                teacher_id=TEACHER_ID,
+                created_by=TEACHER_ID,
+                require_authorization=False,
             )
             is False
         )
 
     async def test_remove(self, session: AsyncSession) -> None:
         assert (
-            await perm.remove_class_teacher(session, class_id=CLASS_ID, teacher_id=TEACHER_ID)
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
             is True
         )
         assert (
@@ -242,7 +263,79 @@ class TestTeachRelations:
             is False
         )
         assert (
-            await perm.remove_class_teacher(session, class_id=CLASS_ID, teacher_id=TEACHER_ID)
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
+            is False
+        )
+
+    async def test_add_and_remove_recheck_actor_relation(self, session: AsyncSession) -> None:
+        """授权判定内嵌在写入语句中：操作者失权后不得再增删授课关系（D 并发撤权项）。"""
+        third_id = uuid4()
+        await _add_user(session, third_id, f"perm_third_{third_id.hex[:8]}", "第三方教师")
+        # 撤掉 TEACHER_ID 与本班的唯一关系（模拟管理员撤权）
+        assert (
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
+            is True
+        )
+        # 失权后的添人请求：写入语句的授权条件不成立 → 403，且无部分写入
+        with pytest.raises(HTTPException) as exc:
+            await perm.add_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=third_id,
+                created_by=TEACHER_ID,
+                actor_id=TEACHER_ID,
+            )
+        assert exc.value.status_code == 403
+        assert await perm.is_class_teacher(session, class_id=CLASS_ID, teacher_id=third_id) is False
+        # 管理员重新授予 TEACHER_ID 本班授课关系（不是教师自助请求，故不要求操作者关系）
+        assert (
+            await perm.add_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=TEACHER_ID,
+                created_by=TEACHER_ID,
+                require_authorization=False,
+            )
+            is True
+        )
+        # 关系恢复后，同一调用成功；随后第三人也有了资格
+        assert (
+            await perm.add_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=third_id,
+                created_by=TEACHER_ID,
+                actor_id=TEACHER_ID,
+            )
+            is True
+        )
+        assert (
+            await perm.remove_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=third_id,
+                actor_id=TEACHER_ID,
+            )
+            is True
+        )
+        # 再次撤权后，同一教师的删人请求不再生效（返回 False，路由层区分为 403）
+        assert (
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
+            is True
+        )
+        assert (
+            await perm.remove_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=ANOTHER_TEACHER_ID,
+                actor_id=TEACHER_ID,
+            )
             is False
         )
 
