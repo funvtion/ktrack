@@ -628,3 +628,43 @@ class TestClassTeacherManagement:
             f"/api/v1/classes/{CLASS_ID}/teachers/{STUDENT_ID}", headers=_auth(admin)
         )
         assert resp.status_code == 404, resp.text
+
+    async def test_revoked_teacher_cannot_add_third_teacher(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        """撤权后原教师不能在失权状态下继续写（与 PG 并发撤权探针同一规则）。"""
+        user = await _make_teacher(client, "teacher_f")
+        admin = await _login(client, "admin_demo")
+        await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": user["id"]},
+            headers=_auth(admin),
+        )
+        t = await _login(client, "teacher_f", PASSWORD)
+        third = await _make_teacher(client, "teacher_g")
+        assert (
+            await client.post(
+                f"/api/v1/classes/{CLASS_ID}/teachers",
+                json={"teacher_id": third["id"]},
+                headers=_auth(t),
+            )
+        ).status_code == 201
+        # 管理员撤销该教师与本班的关系
+        assert (
+            await client.delete(
+                f"/api/v1/classes/{CLASS_ID}/teachers/{user['id']}", headers=_auth(admin)
+            )
+        ).status_code == 204
+        # 失权后添人、发邀请码、移除成员全部 403，且不落库
+        assert (
+            await client.post(
+                f"/api/v1/classes/{CLASS_ID}/teachers",
+                json={"teacher_id": user["id"]},
+                headers=_auth(t),
+            )
+        ).status_code == 403
+        assert (
+            await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(t))
+        ).status_code == 403
+        r = await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(admin))
+        assert user["id"] not in {x["teacher_id"] for x in r.json()}

@@ -116,8 +116,13 @@ async def revoke_invite_code(
 async def _class_teacher_manager(
     session: AsyncSession, *, class_id: str, actor: CurrentUser
 ) -> None:
-    """管理员或本班已有授课教师可管理本班授课关系；其他身份 403。"""
+    """管理员或本班已有授课教师可管理本班授课关系；其他身份 403。
+
+    先锁本班行再鉴权，使管理员撤权与教师授权串行：撤权提交后本请求重新判定即
+    403，不会在失权状态下继续写入（D 验收「并发撤权」项）。
+    """
     class_uuid = parse_uuid(class_id)
+    await permissions_service.lock_class(session, class_id=class_uuid)
     if "admin" not in actor.roles and not await permissions_service.is_class_teacher(
         session, class_id=class_uuid, teacher_id=actor.user_id
     ):

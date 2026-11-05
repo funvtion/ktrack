@@ -116,9 +116,28 @@ async def list_teaching_courses(
 
 
 async def is_class_teacher(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> bool:
-    """teacher_id 是否是 class_id 的本班授课教师（实时关联表判定）。"""
-    row = await session.get(ClassTeacher, {"class_id": class_id, "teacher_id": teacher_id})
+    """teacher_id 是否是 class_id 的本班授课教师（实时关联表判定）。
+
+    使用列查询而非 ``session.get``，绕过 identity map 缓存，保证读到数据库当前
+    已提交状态；与 :func:`lock_class` 配合可避免"鉴权通过后关系被撤销"的并发越权。
+    """
+    row = await session.scalar(
+        select(ClassTeacher.teacher_id).where(
+            ClassTeacher.class_id == class_id,
+            ClassTeacher.teacher_id == teacher_id,
+        )
+    )
     return row is not None
+
+
+async def lock_class(session: AsyncSession, *, class_id: UUID) -> None:
+    """在事务内锁定教学班行（PostgreSQL ``SELECT ... FOR UPDATE``）。
+
+    所有以本班授课关系为授权依据的写操作（增删授课教师、生成/作废邀请码、移除
+    成员）都先取该锁再鉴权，使撤权与授权串行：撤权事务提交后，等待中的请求重新
+    读取关系即得到 403，不会继续写入。SQLite 不支持行锁，测试环境自动忽略。
+    """
+    await session.execute(select(ClassGroup.id).where(ClassGroup.id == class_id).with_for_update())
 
 
 async def list_class_teachers(session: AsyncSession, *, class_id: UUID) -> list[dict[str, object]]:
@@ -143,8 +162,13 @@ async def add_class_teacher(
     created_by: UUID,
 ) -> bool:
     """建立班级授课关系；已存在返回 False（幂等，不抛错）。"""
-    row = await session.get(ClassTeacher, {"class_id": class_id, "teacher_id": teacher_id})
-    if row is not None:
+    existing = await session.scalar(
+        select(ClassTeacher.teacher_id).where(
+            ClassTeacher.class_id == class_id,
+            ClassTeacher.teacher_id == teacher_id,
+        )
+    )
+    if existing is not None:
         return False
     session.add(
         ClassTeacher(
@@ -159,7 +183,12 @@ async def add_class_teacher(
 
 async def remove_class_teacher(session: AsyncSession, *, class_id: UUID, teacher_id: UUID) -> bool:
     """解除班级授课关系；不存在返回 False。"""
-    row = await session.get(ClassTeacher, {"class_id": class_id, "teacher_id": teacher_id})
+    row = await session.scalar(
+        select(ClassTeacher).where(
+            ClassTeacher.class_id == class_id,
+            ClassTeacher.teacher_id == teacher_id,
+        )
+    )
     if row is None:
         return False
     await session.delete(row)
