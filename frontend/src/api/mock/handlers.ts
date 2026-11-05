@@ -134,6 +134,22 @@ function setMastery(userId: string, knowledgeId: string, value: number): void {
   db.mastery[userId][knowledgeId] = clamp01(value)
 }
 
+/** 选中知识点时按 parent_id 展开整棵子树（BR-08），不沿前驱边 */
+function knowledgeSubtreeIds(rootId: string): string[] {
+  const ids = [rootId]
+  const frontier = [rootId]
+  while (frontier.length) {
+    const current = frontier.shift() as string
+    db.knowledgePoints
+      .filter((kp) => kp.parent_id === current)
+      .forEach((kp) => {
+        ids.push(kp.id)
+        frontier.push(kp.id)
+      })
+  }
+  return ids
+}
+
 function kpName(id: string): string {
   return db.knowledgePoints.find((kp) => kp.id === id)?.name ?? id
 }
@@ -246,9 +262,10 @@ function buildRecommendations(userId: string, limit: number): RecommendItem[] {
     .sort((a, b) => a[1] - b[1])
   const result: RecommendItem[] = []
   for (const [knowledgeId, mastery] of weak) {
+    const subtree = knowledgeSubtreeIds(knowledgeId)
     const candidates = db.questions.filter(
       (question) =>
-        question.knowledge_point_id === knowledgeId &&
+        subtree.includes(question.knowledge_point_id) &&
         question.status === 'published' &&
         !answered.has(question.id),
     )
@@ -658,7 +675,7 @@ route('GET', '/knowledge-points', (ctx) => {
 /* ------------------------------ 题库（M3 契约） ------------------------------ */
 
 function uiLine(option: QuestionOption): string {
-  return `${option.key}. ${option.text}`
+  return option.raw ?? `${option.key}. ${option.text}`
 }
 
 function uiOptionsToApi(options: QuestionOption[] | null): { choices: string[] } | null {
@@ -673,8 +690,8 @@ function apiOptionsToUi(options: unknown): QuestionOption[] | null {
     const text = String(line)
     const matched = /^([A-Za-z])[.、)]\s*(.*)$/.exec(text)
     return matched
-      ? { key: matched[1].toUpperCase(), text: matched[2] }
-      : { key: String.fromCharCode(65 + index), text }
+      ? { key: matched[1].toUpperCase(), text: matched[2], raw: text }
+      : { key: String.fromCharCode(65 + index), text, raw: text }
   })
 }
 
@@ -685,7 +702,7 @@ function apiAnswerToUi(
 ): Record<string, unknown> {
   const keyOf = (value: unknown): string => {
     const line = String(value ?? '')
-    const matched = (options ?? []).find((option) => uiLine(option) === line)
+    const matched = (options ?? []).find((option) => uiLine(option) === line || option.text === line)
     if (matched) return matched.key
     const letter = /^([A-Za-z])[.、)]/.exec(line)
     return letter ? letter[1].toUpperCase() : ''
@@ -748,7 +765,7 @@ function normalizeApiQuestion(body: Record<string, unknown>): Omit<Question, 'id
   if (questionType === 'single_choice') {
     const choice = String(answer.choice ?? '')
     if (!options?.length) throw new MockError(422, '单选题 choices 不能为空')
-    if (!options.some((option) => uiLine(option) === choice)) {
+    if (!options.some((option) => uiLine(option) === choice || option.text === choice)) {
       throw new MockError(422, '单选题 correct_answer.choice 必须是 choices 之一')
     }
   }
@@ -758,7 +775,7 @@ function normalizeApiQuestion(body: Record<string, unknown>): Omit<Question, 'id
     if (!Array.isArray(choices) || !choices.length) {
       throw new MockError(422, '多选题 correct_answer.choices 不能为空')
     }
-    if (choices.some((value) => !options.some((option) => uiLine(option) === String(value)))) {
+    if (choices.some((value) => !options.some((option) => uiLine(option) === String(value) || option.text === String(value)))) {
       throw new MockError(422, '多选题 correct_answer.choices 必须是 options.choices 的非空子集')
     }
   }
@@ -940,12 +957,14 @@ route('POST', '/tests/generate', (ctx) => {
   }
   if (!quotas.length) throw new MockError(422, 'difficulty_quotas 不能为空')
 
+  const subtree = knowledgeSubtreeIds(knowledgeId)
+  const rnd = mulberry32(seedFrom(`${knowledgeId}:${JSON.stringify(quotas)}`))
   const picked: Question[] = []
   const problems: string[] = []
   for (const quota of quotas) {
     const pool = db.questions.filter(
       (question) =>
-        question.knowledge_point_id === knowledgeId &&
+        subtree.includes(question.knowledge_point_id) &&
         question.status === 'published' &&
         question.difficulty === Number(quota.difficulty) &&
         !picked.some((item) => item.id === question.id),
@@ -953,7 +972,8 @@ route('POST', '/tests/generate', (ctx) => {
     if (pool.length < quota.count) {
       problems.push(`难度 ${quota.difficulty} 可用题不足：需要 ${quota.count}，仅 ${pool.length} 道`)
     } else {
-      picked.push(...pool.slice(0, quota.count))
+      const shuffled = [...pool].sort(() => rnd() - 0.5)
+      picked.push(...shuffled.slice(0, quota.count))
     }
   }
   // BR-11：合法约束无解返回 200 + 空卷 + 原因，不部分生成

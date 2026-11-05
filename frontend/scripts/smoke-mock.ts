@@ -240,5 +240,35 @@ check(
   JSON.stringify(replayData.next_p_correct),
 )
 
+/* ------------------------- 复审：C 的两项缺陷 ------------------------- */
+
+console.log('\n[复审 C：无前缀选项与子树组卷]')
+const rawCreated = call('POST', '/api/v1/questions', {
+  course_id: 'c-math',
+  knowledge_point_id: 'kp-alg',
+  code: 'Q-RAW-1',
+  question_type: 'single_choice',
+  stem: '无前缀选项题',
+  difficulty: 1,
+  options: { choices: ['x=1', 'x=2'] },
+  correct_answer: { choice: 'x=2' },
+}, teacherToken)
+check('无前缀选项创建成功', rawCreated.status === 200, JSON.stringify(rawCreated.data))
+
+const rawList = call('GET', '/api/v1/questions?course_id=c-math&code=Q-RAW-1&page_size=10', undefined, teacherToken)
+const rawItem = (rawList.data as { items: { correct_answer: { choice?: string } }[] }).items[0]
+check('无前缀选项的正确答案不丢失', rawItem?.correct_answer.choice === 'x=2', JSON.stringify(rawItem?.correct_answer))
+
+const subtreeGen = call('POST', '/api/v1/tests/generate', {
+  knowledge_point_id: 'kp-alg',
+  difficulty_quotas: [{ difficulty: 1, count: 2 }],
+}, teacherToken)
+const subtreeData = subtreeGen.data as { total_count: number; conflict_reason: string | null }
+check(
+  '父知识点组卷包含后代题目（BR-08）',
+  subtreeGen.status === 200 && subtreeData.total_count === 2 && subtreeData.conflict_reason === null,
+  JSON.stringify(subtreeData),
+)
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
 if (failures > 0) process.exitCode = 1

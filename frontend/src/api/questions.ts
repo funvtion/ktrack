@@ -77,7 +77,7 @@ export interface ImportReport {
 /* ------------------------------ UI → 后端 ------------------------------ */
 
 function optionLine(option: QuestionOption): string {
-  return `${option.key}. ${option.text.trim()}`
+  return option.raw ?? `${option.key}. ${option.text.trim()}`
 }
 
 export function toApiOptions(options: QuestionOption[]): { choices: string[] } | null {
@@ -141,14 +141,14 @@ function fromApiOptions(options: { choices?: string[] } | null): QuestionOption[
   return choices.map((line, index) => {
     const matched = /^([A-Za-z])[.、)]\s*(.*)$/.exec(line)
     return matched
-      ? { key: matched[1].toUpperCase(), text: matched[2] }
-      : { key: String.fromCharCode(65 + index), text: line }
+      ? { key: matched[1].toUpperCase(), text: matched[2], raw: line }
+      : { key: String.fromCharCode(65 + index), text: line, raw: line }
   })
 }
 
 function keyOfChoice(value: unknown, options: QuestionOption[] | null): string {
   const line = String(value ?? '')
-  const matched = (options ?? []).find((option) => optionLine(option) === line)
+  const matched = (options ?? []).find((option) => optionLine(option) === line || option.text === line)
   if (matched) return matched.key
   const letter = /^([A-Za-z])[.、)]/.exec(line)
   if (letter) return letter[1].toUpperCase()

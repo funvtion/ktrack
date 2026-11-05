@@ -149,6 +149,8 @@ export interface PrerequisiteEdge {
 export interface QuestionOption {
   key: string
   text: string
+  /** 后端原始选项字符串；无前缀选项靠它原样回写（C 复审） */
+  raw?: string
 }
 
 export interface Question {
