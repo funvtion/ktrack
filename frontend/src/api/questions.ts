@@ -9,6 +9,7 @@
  */
 
 import { del, get, http, post, put } from './http'
+import { optionLine } from '@/utils/option'
 import type {
   DifficultyQuota,
   Page,
@@ -76,9 +77,7 @@ export interface ImportReport {
 
 /* ------------------------------ UI → 后端 ------------------------------ */
 
-function optionLine(option: QuestionOption): string {
-  return option.raw ?? `${option.key}. ${option.text.trim()}`
-}
+
 
 export function toApiOptions(options: QuestionOption[]): { choices: string[] } | null {
   const filled = options.filter((option) => option.text.trim())

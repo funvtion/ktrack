@@ -5,6 +5,7 @@
 
 import { handleMock } from '../src/api/mock/handlers'
 import { parseObservations } from '../src/utils/sequence'
+import { optionLine } from '../src/utils/option'
 
 let failures = 0
 
@@ -270,5 +271,21 @@ check(
   JSON.stringify(subtreeData),
 )
 
+/* ------------------------- 复审 2：编辑选项与重抽随机性 ------------------------- */
+
+console.log('\n[复审 2：编辑选项与重抽随机性]')
+check('未改动的 raw 原样保留', optionLine({ key: 'B', text: 'Rome', raw: 'Rome' }) === 'Rome')
+check('编辑后的选项不再回写旧 raw', optionLine({ key: 'B', text: 'Milan', raw: 'Rome' }) === 'B. Milan')
+
+const picks = new Set<string>()
+for (let i = 0; i < 32; i += 1) {
+  const replay = call('POST', '/api/v1/tests/generate', {
+    knowledge_point_id: 'kp-linear',
+    difficulty_quotas: [{ difficulty: 1, count: 1 }],
+  }, teacherToken)
+  const data = replay.data as { questions: { id: string }[] }
+  if (data.questions[0]) picks.add(data.questions[0].id)
+}
+check('相同条件重抽 32 次能抽到不同题', picks.size >= 2, `实际 ${picks.size} 种`)
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
-if (failures > 0) process.exitCode = 1

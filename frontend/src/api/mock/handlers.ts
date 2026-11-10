@@ -11,6 +11,7 @@
 
 import { clamp01, classifyMastery } from '@/utils/format'
 import { mulberry32, seedFrom, updateMastery } from '@/utils/bkt'
+import { optionLine } from '@/utils/option'
 import type {
   AttemptResult,
   AuditLog,
@@ -675,7 +676,7 @@ route('GET', '/knowledge-points', (ctx) => {
 /* ------------------------------ 题库（M3 契约） ------------------------------ */
 
 function uiLine(option: QuestionOption): string {
-  return option.raw ?? `${option.key}. ${option.text}`
+  return optionLine(option)
 }
 
 function uiOptionsToApi(options: QuestionOption[] | null): { choices: string[] } | null {
@@ -958,7 +959,8 @@ route('POST', '/tests/generate', (ctx) => {
   if (!quotas.length) throw new MockError(422, 'difficulty_quotas 不能为空')
 
   const subtree = knowledgeSubtreeIds(knowledgeId)
-  const rnd = mulberry32(seedFrom(`${knowledgeId}:${JSON.stringify(quotas)}`))
+  const seedInput = typeof ctx.body.seed === "number" ? String(ctx.body.seed) : String(Date.now()) + "-" + String(Math.random())
+  const rnd = mulberry32(seedFrom(`${knowledgeId}:${JSON.stringify(quotas)}:${seedInput}`))
   const picked: Question[] = []
   const problems: string[] = []
   for (const quota of quotas) {
