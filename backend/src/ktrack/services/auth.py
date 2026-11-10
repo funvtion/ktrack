@@ -14,9 +14,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.expression import ColumnElement
 
 from ..core.config import get_settings
 from ..core.security import (
@@ -234,8 +235,13 @@ def _generate_invite_code() -> str:
     return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
-async def _issue_invite(session: AsyncSession, class_id: UUID) -> InviteCode:
-    """为班级生成有效邀请码（7 天）；返回 InviteCode 实体，由调用方负责提交。"""
+async def _issue_invite(
+    session: AsyncSession, class_id: UUID, *, actor_id: UUID | None = None
+) -> InviteCode:
+    """为班级生成有效邀请码（7 天）；返回 InviteCode 实体，由调用方负责提交。
+
+    传入 ``actor_id`` 时把授课关系判定内嵌进插入语句；匹配 0 行抛 403 且不落库。
+    """
     for _ in range(10):
         code = _generate_invite_code()
         exists = await session.get(InviteCode, code)
@@ -245,14 +251,23 @@ async def _issue_invite(session: AsyncSession, class_id: UUID) -> InviteCode:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="code generation failed"
         )
-    invite = InviteCode(
-        code=code,
-        class_id=class_id,
-        expires_at=_now() + timedelta(days=_INVITE_CODE_TTL_DAYS),
-        is_active=True,
+    expires_at = _now() + timedelta(days=_INVITE_CODE_TTL_DAYS)
+    table = InviteCode.__table__
+    allowed: ColumnElement[bool] = true()
+    if actor_id is not None:
+        allowed = permissions_service.actor_relation_exists(class_id=class_id, actor_id=actor_id)
+    stmt = insert(InviteCode).from_select(
+        ["code", "class_id", "expires_at", "is_active"],
+        select(
+            literal(code, type_=table.c.code.type),
+            literal(class_id, type_=table.c.class_id.type),
+            literal(expires_at, type_=table.c.expires_at.type),
+            literal(True, type_=table.c.is_active.type),
+        ).where(allowed),
     )
-    session.add(invite)
-    return invite
+    if (await permissions_service.execute_authorized_write(session, stmt)) == 0:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
+    return InviteCode(code=code, class_id=class_id, expires_at=expires_at, is_active=True)
 
 
 async def create_class(
@@ -314,8 +329,9 @@ async def create_invite_code(
 ) -> dict:
     """生成邀请码：管理员或本班授课教师（A-R3 统一权限，不只看旧 teacher_id）。
 
-    写入后、提交前复核授课关系；若期间被撤权则回滚并 403，避免失权后仍落库
-    （与授课关系增删的原子条件写遵守同一并发规则）。
+    入口做一次快速拒绝后，把「操作者仍是本班授课教师」的判定内嵌进插入语句本身；
+    撤权事务提交后，在途请求的插入匹配 0 行并 403，不会凭旧权限落库（D 复验
+    `after-final-read` 交错）。
     """
     group = await session.get(ClassGroup, class_id)
     if group is None:
@@ -324,12 +340,11 @@ async def create_invite_code(
         session, class_id=class_id, teacher_id=teacher_id
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
-    invite = await _issue_invite(session, class_id)
     if not is_admin and not await permissions_service.is_class_teacher(
         session, class_id=class_id, teacher_id=teacher_id
     ):
-        await session.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
+    invite = await _issue_invite(session, class_id, actor_id=None if is_admin else teacher_id)
     await session.commit()
     return {
         "code": invite.code,
@@ -371,7 +386,8 @@ async def remove_member(
 ) -> None:
     """移除班级成员：管理员或本班授课教师（A-R3 统一权限，不只看旧 teacher_id）。
 
-    删除后、提交前复核授课关系；若期间被撤权则回滚并 403，避免失权后仍落库。
+    删除语句内嵌「操作者仍是本班授课教师」的条件；撤权事务提交后，在途请求的删除
+    匹配 0 行并 403，成员关系不变（D 复验 `after-final-read` 交错）。
     """
     group = await session.get(ClassGroup, class_id)
     if group is None:
@@ -387,14 +403,19 @@ async def remove_member(
     )
     if exists is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="member not found")
-    await session.execute(
-        delete(ClassMember).where(
-            ClassMember.class_id == class_id, ClassMember.user_id == member_id
-        )
-    )
     if not is_admin and not await permissions_service.is_class_teacher(
         session, class_id=class_id, teacher_id=actor_id
     ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
+    stmt = delete(ClassMember).where(
+        ClassMember.class_id == class_id, ClassMember.user_id == member_id
+    )
+    if not is_admin:
+        stmt = stmt.where(
+            permissions_service.actor_relation_exists(class_id=class_id, actor_id=actor_id)
+        )
+    written = await permissions_service.execute_authorized_write(session, stmt)
+    if not is_admin and written == 0:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     await session.commit()
@@ -405,7 +426,8 @@ async def revoke_invite_code(
 ) -> dict:
     """撤销邀请码：管理员或本班授课教师（A-R3 统一权限，不只看旧 teacher_id）。
 
-    写入后、提交前复核授课关系；若期间被撤权则回滚并 403。
+    更新语句内嵌「操作者仍是本班授课教师」的条件；撤权提交后，在途请求匹配 0 行
+    并 403，邀请码状态不变。
     """
     invite = await session.get(InviteCode, code)
     if invite is None:
@@ -414,11 +436,18 @@ async def revoke_invite_code(
         session, class_id=invite.class_id, teacher_id=teacher_id
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
-    invite.is_active = False
-    await session.flush()
     if not is_admin and not await permissions_service.is_class_teacher(
         session, class_id=invite.class_id, teacher_id=teacher_id
     ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
+    stmt = update(InviteCode).where(InviteCode.code == code)
+    if not is_admin:
+        stmt = stmt.where(
+            permissions_service.actor_relation_exists(class_id=invite.class_id, actor_id=teacher_id)
+        )
+    stmt = stmt.values(is_active=False)
+    written = await permissions_service.execute_authorized_write(session, stmt)
+    if not is_admin and written == 0:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     await session.commit()
@@ -426,5 +455,5 @@ async def revoke_invite_code(
         "code": invite.code,
         "class_id": invite.class_id,
         "expires_at": invite.expires_at.isoformat(),
-        "is_active": invite.is_active,
+        "is_active": False,
     }

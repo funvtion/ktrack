@@ -13,11 +13,21 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from pytest_asyncio import fixture as async_fixture
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from ktrack.db import Base
-from ktrack.db.models import ClassGroup, Course, RoleName, User, UserRole
+from ktrack.db.models import (
+    ClassGroup,
+    ClassMember,
+    ClassTeacher,
+    Course,
+    InviteCode,
+    RoleName,
+    User,
+    UserRole,
+)
 from ktrack.db.seed import (
     CLASS_ID,
     COURSE_ID,
@@ -26,6 +36,7 @@ from ktrack.db.seed import (
     TEACHER_ID,
     seed_database,
 )
+from ktrack.services import auth as auth_service
 from ktrack.services import permissions as perm
 
 ANOTHER_TEACHER_ID = uuid4()
@@ -364,3 +375,133 @@ class TestEnforce:
         assert len(rows) == 1
         assert rows[0]["teacher_id"] == TEACHER_ID
         assert rows[0]["display_name"] == "演示教师"
+
+
+class TestRevocationDuringWrite:
+    """D 补测：最后一次性授权读取之后撤权，在途请求不得落库。
+
+    用「权限读仍谎报有权、数据库关系已撤销」等价复现 `after-final-read` 交错：
+    只要判定仍在 Python 层之后才写，就会落库；判定内嵌进写入语句后必须 403 且无变化。
+    """
+
+    async def test_invite_code_not_persisted_after_revocation(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def always_authorized(*_args, **_kwargs) -> bool:
+            return True
+
+        monkeypatch.setattr(perm, "is_class_teacher", always_authorized)
+        assert (
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
+            is True
+        )
+        await session.commit()
+        before = await session.scalar(
+            select(func.count()).select_from(InviteCode).where(InviteCode.class_id == CLASS_ID)
+        )
+        with pytest.raises(HTTPException) as exc:
+            await auth_service.create_invite_code(session, class_id=CLASS_ID, teacher_id=TEACHER_ID)
+        assert exc.value.status_code == 403
+        await session.rollback()
+        after = await session.scalar(
+            select(func.count()).select_from(InviteCode).where(InviteCode.class_id == CLASS_ID)
+        )
+        assert (before, after) == (1, 1)
+
+    async def test_member_removal_not_persisted_after_revocation(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def always_authorized(*_args, **_kwargs) -> bool:
+            return True
+
+        monkeypatch.setattr(perm, "is_class_teacher", always_authorized)
+        assert (
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
+            is True
+        )
+        await session.commit()
+        with pytest.raises(HTTPException) as exc:
+            await auth_service.remove_member(
+                session, class_id=CLASS_ID, member_id=STUDENT_ID, actor_id=TEACHER_ID
+            )
+        assert exc.value.status_code == 403
+        await session.rollback()
+        member = await session.get(ClassMember, {"class_id": CLASS_ID, "user_id": STUDENT_ID})
+        assert member is not None
+
+    async def test_invite_revocation_not_persisted_after_revocation(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def always_authorized(*_args, **_kwargs) -> bool:
+            return True
+
+        monkeypatch.setattr(perm, "is_class_teacher", always_authorized)
+        assert (
+            await perm.remove_class_teacher(
+                session, class_id=CLASS_ID, teacher_id=TEACHER_ID, require_authorization=False
+            )
+            is True
+        )
+        await session.commit()
+        invite = await session.get(InviteCode, "KT2026")
+        assert invite is not None
+        with pytest.raises(HTTPException) as exc:
+            await auth_service.revoke_invite_code(session, code="KT2026", teacher_id=TEACHER_ID)
+        assert exc.value.status_code == 403
+        await session.rollback()
+        invite = await session.get(InviteCode, "KT2026")
+        assert invite is not None and invite.is_active is True
+
+
+class TestConcurrentDuplicateGrant:
+    """D 补测：两条请求同时添加同一教师，后到的一方要 409 而不是 500。"""
+
+    async def test_duplicate_insert_conflict_returns_false(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = ANOTHER_TEACHER_ID
+        assert (
+            await perm.add_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=target,
+                created_by=TEACHER_ID,
+                require_authorization=False,
+            )
+            is True
+        )
+        await session.commit()
+        duplicate_checks = 0
+        original_scalar = AsyncSession.scalar
+
+        async def race_duplicate_check(self, statement, *args, **kwargs):
+            """首次重复检查谎报「不存在」，模拟两个请求同时通过查重后再写入。"""
+            nonlocal duplicate_checks
+            compiled = str(statement)
+            if "class_teachers" in compiled:
+                duplicate_checks += 1
+                if duplicate_checks == 1:
+                    return None
+            return await original_scalar(self, statement, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncSession, "scalar", race_duplicate_check)
+        assert (
+            await perm.add_class_teacher(
+                session,
+                class_id=CLASS_ID,
+                teacher_id=target,
+                created_by=TEACHER_ID,
+                require_authorization=False,
+            )
+            is False
+        )
+        count = await session.scalar(
+            select(func.count())
+            .select_from(ClassTeacher)
+            .where(ClassTeacher.class_id == CLASS_ID, ClassTeacher.teacher_id == target)
+        )
+        assert count == 1

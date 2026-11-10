@@ -34,6 +34,7 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import CursorResult, delete, insert, literal, select, true
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.expression import ColumnElement
 
@@ -132,6 +133,28 @@ async def is_class_teacher(session: AsyncSession, *, class_id: UUID, teacher_id:
     return row is not None
 
 
+def actor_relation_exists(*, class_id: UUID, actor_id: UUID) -> ColumnElement[bool]:
+    """「操作者仍是本班授课教师」条件表达式，供各写入语句内嵌复用。
+
+    授权判定与写入合成同一条语句：撤权事务提交后，在途请求的写入匹配 0 行，
+    不会凭旧权限落库（D 验收 `after-final-read` 交错）。
+    """
+    return (
+        select(ClassTeacher.teacher_id)
+        .where(
+            ClassTeacher.class_id == class_id,
+            ClassTeacher.teacher_id == actor_id,
+        )
+        .exists()
+    )
+
+
+async def execute_authorized_write(session: AsyncSession, stmt: Any) -> int:
+    """执行内嵌授权条件的写入语句，返回受影响行数；0 行表示授权条件已不成立。"""
+    result = cast(CursorResult[Any], await session.execute(stmt))
+    return result.rowcount or 0
+
+
 async def lock_class(session: AsyncSession, *, class_id: UUID) -> None:
     """在事务内锁定教学班行（PostgreSQL ``SELECT ... FOR UPDATE``）。
 
@@ -170,6 +193,10 @@ async def add_class_teacher(
     存在时才插入，因此「鉴权通过 → 管理员撤权 → 写入」的并发交错不会继续落库
     （D 验收 `test_revocation_blocks_inflight_grant`）。无权限抛 403；管理员路径
     传 ``require_authorization=False``。``actor_id`` 在需要授权时必须提供。
+
+    两个请求同时添加同一教师时，先到的插入成功，后到的一方在主键/唯一约束上冲突：
+    捕获后回滚并复查，若关系已由另一事务建立则按「已存在」返回 False（路由转 409），
+    不再把完整性冲突暴露成 500。
     """
     existing = await session.scalar(
         select(ClassTeacher.teacher_id).where(
@@ -184,14 +211,7 @@ async def add_class_teacher(
     if require_authorization:
         if actor_id is None:
             raise ValueError("actor_id is required when authorization is enforced")
-        allowed = (
-            select(ClassTeacher.teacher_id)
-            .where(
-                ClassTeacher.class_id == class_id,
-                ClassTeacher.teacher_id == actor_id,
-            )
-            .exists()
-        )
+        allowed = actor_relation_exists(class_id=class_id, actor_id=actor_id)
     else:
         allowed = true()
     stmt = insert(ClassTeacher).from_select(
@@ -202,8 +222,20 @@ async def add_class_teacher(
             literal(created_by, type_=table.c.created_by.type),
         ).where(allowed),
     )
-    result = cast(CursorResult[Any], await session.execute(stmt))
-    if (result.rowcount or 0) == 0:
+    try:
+        written = await execute_authorized_write(session, stmt)
+    except IntegrityError:
+        await session.rollback()
+        duplicate = await session.scalar(
+            select(ClassTeacher.teacher_id).where(
+                ClassTeacher.class_id == class_id,
+                ClassTeacher.teacher_id == teacher_id,
+            )
+        )
+        if duplicate is not None:
+            return False
+        raise
+    if written == 0:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     return True
 
@@ -228,16 +260,8 @@ async def remove_class_teacher(
     if require_authorization:
         if actor_id is None:
             raise ValueError("actor_id is required when authorization is enforced")
-        stmt = stmt.where(
-            select(ClassTeacher.teacher_id)
-            .where(
-                ClassTeacher.class_id == class_id,
-                ClassTeacher.teacher_id == actor_id,
-            )
-            .exists()
-        )
-    result = cast(CursorResult[Any], await session.execute(stmt))
-    return bool(result.rowcount)
+        stmt = stmt.where(actor_relation_exists(class_id=class_id, actor_id=actor_id))
+    return await execute_authorized_write(session, stmt) > 0
 
 
 async def backfill_class_teachers(session: AsyncSession) -> int:
