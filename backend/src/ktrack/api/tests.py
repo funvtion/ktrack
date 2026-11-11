@@ -17,12 +17,16 @@ router = APIRouter()
 async def generate_test(
     payload: TestGenerateIn,
     session: AsyncSession = Depends(get_session),
-    _teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
+    teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> TestGenerateOut:
     quotas = [{"difficulty": q.difficulty, "count": q.count} for q in payload.difficulty_quotas]
     return TestGenerateOut(
         **await q_service.generate_test(
-            session, knowledge_point_id=payload.knowledge_point_id, difficulty_quotas=quotas
+            session,
+            knowledge_point_id=payload.knowledge_point_id,
+            difficulty_quotas=quotas,
+            teacher_id=teacher.user_id,
+            is_admin="admin" in teacher.roles,
         )
     )
 
