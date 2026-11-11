@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .models import (
     ClassGroup,
     ClassMember,
+    ClassTeacher,
     Course,
     InviteCode,
     KnowledgePoint,
@@ -125,6 +126,17 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         ),
         CLASS_ID,
     )
+    # 演示班级授课关系（幂等；只插入自己的演示数据，不扫描业务班级）。
+    # 授课权限唯一依据是 class_teachers；classes.teacher_id 只是建班初始记录。
+    await _add_if_missing(
+        session,
+        ClassTeacher(
+            class_id=CLASS_ID,
+            teacher_id=TEACHER_ID,
+            created_by=TEACHER_ID,
+        ),
+        {"class_id": CLASS_ID, "teacher_id": TEACHER_ID},
+    )
     for user_id in (STUDENT_ID, TEACHER_ID):
         await _add_if_missing(
             session,
@@ -189,6 +201,7 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         Course,
         ClassGroup,
         ClassMember,
+        ClassTeacher,
         InviteCode,
         KnowledgePoint,
         Question,

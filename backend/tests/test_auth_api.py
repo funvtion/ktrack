@@ -467,3 +467,204 @@ class TestReviewRegressions:
         )
         assert resp.status_code == 200
         assert resp.json()["joined"] is True
+
+
+async def _make_teacher(client: httpx.AsyncClient, username: str) -> dict:
+    """注册新用户并由管理员分配 teacher 角色（A-R3 陌生教师/第二教师场景）。"""
+    user = await _register(client, username)
+    admin = await _login(client, "admin_demo")
+    resp = await client.put(
+        f"/api/v1/users/{user['id']}/role",
+        json={"role": "teacher"},
+        headers=_auth(admin),
+    )
+    assert resp.status_code == 200, resp.text
+    return user
+
+
+class TestClassCreationRules:
+    """A-R3：建班资格 + 事务内初始授课关联。"""
+
+    async def test_owner_creates_class_and_gets_initial_relation(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        tokens = await _login(client, "teacher_demo")
+        resp = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "A-R3-owner班"},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 201
+        class_id = resp.json()["id"]
+        # 建班教师立即成为新班初始授课教师
+        r2 = await client.get(f"/api/v1/classes/{class_id}/teachers", headers=_auth(tokens))
+        assert r2.status_code == 200, r2.text
+        assert r2.json()[0]["teacher_id"] == str(TEACHER_ID)
+
+    async def test_stranger_teacher_cannot_create_class_403(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        user = await _make_teacher(client, "stranger_teacher")
+        tokens = await _login(client, "stranger_teacher", PASSWORD)
+        resp = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "陌生教师班"},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 403, resp.text
+        # 拒绝后不留班级（无部分写入）
+        me = await client.get("/api/v1/users/me", headers=_auth(tokens))
+        assert user["id"] not in [str(u["id"]) for u in me.json()["classes"]]
+
+
+class TestClassTeacherManagement:
+    """A-R3：管理员/本班教师管理本班授课教师。"""
+
+    async def test_admin_adds_second_teacher_and_full_permissions(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        user = await _make_teacher(client, "teacher_b")
+        admin = await _login(client, "admin_demo")
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": user["id"]},
+            headers=_auth(admin),
+        )
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert body["teacher_id"] == user["id"]
+        # 第二位教师能查看本班
+        t = await _login(client, "teacher_b", PASSWORD)
+        r2 = await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(t))
+        assert r2.status_code == 200, r2.text
+        assert {x["teacher_id"] for x in r2.json()} == {str(TEACHER_ID), user["id"]}
+        # 第二位教师能发邀请码（统一按班级授课关系授权）
+        r3 = await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(t))
+        assert r3.status_code == 201, r3.text
+        # 第二位教师（非 owner，但有授课关系）可在同课程建新班并获初始关联
+        r4 = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "二教师新班"},
+            headers=_auth(t),
+        )
+        assert r4.status_code == 201, r4.text
+        r5 = await client.get(f"/api/v1/classes/{r4.json()['id']}/teachers", headers=_auth(t))
+        assert r5.json()[0]["teacher_id"] == user["id"]
+
+    async def test_class_teacher_can_add_second_teacher(self, client: httpx.AsyncClient) -> None:
+        user = await _make_teacher(client, "teacher_e")
+        tokens = await _login(client, "teacher_demo")  # 本班已有授课教师
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": user["id"]},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 201, resp.text
+
+    async def test_add_non_teacher_422(self, client: httpx.AsyncClient) -> None:
+        admin = await _login(client, "admin_demo")
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": str(STUDENT_ID)},  # 学生不是教师
+            headers=_auth(admin),
+        )
+        assert resp.status_code == 422, resp.text
+
+    async def test_add_duplicate_409(self, client: httpx.AsyncClient) -> None:
+        admin = await _login(client, "admin_demo")
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": str(TEACHER_ID)},  # 已是本班授课教师
+            headers=_auth(admin),
+        )
+        assert resp.status_code == 409, resp.text
+
+    async def test_stranger_teacher_cannot_manage_403(self, client: httpx.AsyncClient) -> None:
+        await _make_teacher(client, "teacher_c")
+        t = await _login(client, "teacher_c", PASSWORD)
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": str(TEACHER_ID)},
+            headers=_auth(t),
+        )
+        assert resp.status_code == 403, resp.text
+
+    async def test_student_cannot_manage_403(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "student_demo")
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": str(TEACHER_ID)},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 403, resp.text
+
+    async def test_remove_teacher_revokes_permission(self, client: httpx.AsyncClient) -> None:
+        user = await _make_teacher(client, "teacher_d")
+        admin = await _login(client, "admin_demo")
+        await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": user["id"]},
+            headers=_auth(admin),
+        )
+        t = await _login(client, "teacher_d", PASSWORD)
+        assert (
+            await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(t))
+        ).status_code == 200
+        resp = await client.delete(
+            f"/api/v1/classes/{CLASS_ID}/teachers/{user['id']}", headers=_auth(admin)
+        )
+        assert resp.status_code == 204, resp.text
+        # 移除后旧关系不再放行：查本班、发邀请码都 403
+        assert (
+            await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(t))
+        ).status_code == 403
+        assert (
+            await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(t))
+        ).status_code == 403
+
+    async def test_remove_missing_404(self, client: httpx.AsyncClient) -> None:
+        admin = await _login(client, "admin_demo")
+        resp = await client.delete(
+            f"/api/v1/classes/{CLASS_ID}/teachers/{STUDENT_ID}", headers=_auth(admin)
+        )
+        assert resp.status_code == 404, resp.text
+
+    async def test_revoked_teacher_cannot_add_third_teacher(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        """撤权后原教师不能在失权状态下继续写（与 PG 并发撤权探针同一规则）。"""
+        user = await _make_teacher(client, "teacher_f")
+        admin = await _login(client, "admin_demo")
+        await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": user["id"]},
+            headers=_auth(admin),
+        )
+        t = await _login(client, "teacher_f", PASSWORD)
+        third = await _make_teacher(client, "teacher_g")
+        assert (
+            await client.post(
+                f"/api/v1/classes/{CLASS_ID}/teachers",
+                json={"teacher_id": third["id"]},
+                headers=_auth(t),
+            )
+        ).status_code == 201
+        # 管理员撤销该教师与本班的关系
+        assert (
+            await client.delete(
+                f"/api/v1/classes/{CLASS_ID}/teachers/{user['id']}", headers=_auth(admin)
+            )
+        ).status_code == 204
+        # 失权后添人、发邀请码、移除成员全部 403，且不落库
+        assert (
+            await client.post(
+                f"/api/v1/classes/{CLASS_ID}/teachers",
+                json={"teacher_id": user["id"]},
+                headers=_auth(t),
+            )
+        ).status_code == 403
+        assert (
+            await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(t))
+        ).status_code == 403
+        r = await client.get(f"/api/v1/classes/{CLASS_ID}/teachers", headers=_auth(admin))
+        assert user["id"] not in {x["teacher_id"] for x in r.json()}

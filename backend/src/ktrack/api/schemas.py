@@ -117,6 +117,30 @@ class InviteCodeOut(BaseModel):
     is_active: bool
 
 
+# ================================================================ A 授课权限基础（只读）
+
+
+class CourseTeacherOut(BaseModel):
+    teacher_id: UUID
+    display_name: str
+
+
+class ClassTeacherOut(BaseModel):
+    teacher_id: UUID
+    display_name: str
+
+
+class ClassTeacherAddIn(BaseModel):
+    teacher_id: UUID
+
+
+class TeachingCourseOut(BaseModel):
+    course_id: UUID
+    code: str
+    name: str
+    semester: str
+
+
 # ================================================================ M3 题库与组卷
 
 QUESTION_TYPE_PATTERN = r"^(single_choice|multiple_choice|true_false|fill_blank)$"

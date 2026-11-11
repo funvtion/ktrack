@@ -158,6 +158,34 @@ class ClassMember(Base):
     )
 
 
+class ClassTeacher(Base):
+    """教学班授课关系（MR #10 评审 A-01 修正）：一个教学班可有多位授课教师。
+
+    已确认规则 BR-01/02：教学班与教师多对多，授课课程由教师所教班级的
+    ``classes.course_id`` 推导。本表是课程授课权限的唯一判定依据；
+    ``courses.owner_id`` 只表示管理归属，``classes.teacher_id`` 是建班时的
+    初始记录，均不能替代授课证明。复合主键天然防重复关联。
+    """
+
+    __tablename__ = "class_teachers"
+
+    class_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("classes.id", ondelete="CASCADE"), primary_key=True
+    )
+    teacher_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,  # 与迁移 0004 的 ix_class_teachers_teacher_id 一致（alembic check）
+    )
+    created_by: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class KnowledgePoint(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "knowledge_points"
     __table_args__ = (
