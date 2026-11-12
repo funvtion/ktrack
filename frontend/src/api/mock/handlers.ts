@@ -151,6 +151,17 @@ function knowledgeSubtreeIds(rootId: string): string[] {
   return ids
 }
 
+function shuffleWithRng<T>(items: T[], rnd: () => number): T[] {
+  const copy = [...items]
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rnd() * (i + 1))
+    const temp = copy[i]
+    copy[i] = copy[j]
+    copy[j] = temp
+  }
+  return copy
+}
+
 function kpName(id: string): string {
   return db.knowledgePoints.find((kp) => kp.id === id)?.name ?? id
 }
@@ -974,7 +985,7 @@ route('POST', '/tests/generate', (ctx) => {
     if (pool.length < quota.count) {
       problems.push(`难度 ${quota.difficulty} 可用题不足：需要 ${quota.count}，仅 ${pool.length} 道`)
     } else {
-      const shuffled = [...pool].sort(() => rnd() - 0.5)
+      const shuffled = shuffleWithRng(pool, rnd)
       picked.push(...shuffled.slice(0, quota.count))
     }
   }

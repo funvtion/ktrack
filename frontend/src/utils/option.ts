@@ -1,4 +1,4 @@
-﻿/** 选项文本与后端原始字符串的归一化（C 复审：编辑后不能回写旧 raw） */
+﻿/** 选项文本与后端原始字符串的归一化 */
 export interface RawOption {
   key: string
   text: string
@@ -7,10 +7,14 @@ export interface RawOption {
 
 export function optionLine(option: RawOption): string {
   const text = option.text.trim()
-  const composed = `${option.key}. ${text}`
   const raw = option.raw?.trim()
-  if (!raw) return composed
-  // raw 只在「文本未被改动」时可信；一旦编辑过就丢弃，避免把旧值发回后端
-  if (raw === composed || raw === text) return raw
-  return composed
+  if (raw) {
+    const parsed = /^([A-Za-z])[.、)]\s*(.*)$/.exec(raw)
+    const rawText = parsed ? parsed[2].trim() : raw
+    const rawKey = parsed ? parsed[1].toUpperCase() : ''
+    // 文本未改动：原样保留后端字符串（含 A、 / A) 等旧分隔符）
+    if (rawText === text && (!rawKey || rawKey === option.key)) return raw
+    if (raw === text) return raw
+  }
+  return `${option.key}. ${text}`
 }
