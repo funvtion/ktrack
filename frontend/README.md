@@ -40,8 +40,8 @@ npm run lint           # eslint src
 
 ## 3. Mock 层：为什么有、怎么关
 
-**现状**：`backend/src/ktrack/api/v1.py` 目前只有 `POST /api/v1/analytics/replay`，
-需求池里的 40+ 个 M1–M6 接口还没有实现。按分工指南 7.2：
+**现状**：`backend/src/ktrack/api/v1.py` 已挂载认证、班级、题库、试卷和授课关系等 M1/M3 基础路由，
+但需求池里的 M2 持久化及 M4–M6 完整业务接口仍未全部实现。按分工指南 7.2：
 
 > API 未冻结时，可以使用明确标注的本地 mock，但接口一旦由决策者确认，
 > 必须删除重复 mock 并以真实 API 为准。
@@ -143,7 +143,7 @@ src/
 ```powershell
 npm run lint      # eslint（vue3-essential + @typescript-eslint/recommended）
 npm run build     # vue-tsc --noEmit 严格类型检查 + vite 产物
-npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：35 项断言
+npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：41 项断言
 ```
 
 `tsconfig.json` 开启 `strict`、`noUnusedLocals`、`noUnusedParameters`，
@@ -162,7 +162,7 @@ npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：35 项断言
 - **序列解析回归**：空输入、`1,,0`、非 0/1、行长度不一致、中间空行全部明确拒绝，尾部换行被忽略；
 - **重放数值回归**：`[[1,0],[1,1]]` 的最终掌握度与 `next_p_correct` 与 `docs/09` 示例逐位一致。
 
-实测输出：`ALL PASS`（35/35）。
+实测输出：`ALL PASS`（41/41）。
 
 ## 9. 演示账号
 
