@@ -1,0 +1,5 @@
+# 前端构建产物与本地运行期文件
+dist/
+.tmp/
+.npm-cache/
+*.local

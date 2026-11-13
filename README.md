@@ -72,7 +72,7 @@ backend/src/ktrack/services/ LLM Provider 三档实现
 backend/src/ktrack/db/       14 张 ORM 表、会话基座、幂等演示种子
 backend/migrations/          Alembic 环境与版本化迁移
 backend/scripts/             seed_db / gen_data / eval / bench_replay / profile_replay / load_images
-frontend/                    Vue 3 + Element Plus + ECharts
+frontend/                    Vue 3 三角色工作台（学生/教师/管理员）+ 本地 Mock 层
 deploy/                      initdb SQL、离线镜像包
 docs/                        11 份交付文档 + artifacts（评测表、敏感性表、性能图、剖析报告）
 requirements/                70 条需求池，需求编号是 RTM 的主键
@@ -96,6 +96,27 @@ make bench    # 序列重放 朴素双层循环 vs 向量化：5.1x / 11.5x / 17
 ```
 
 产出直接写进 `docs/artifacts/`，答辩 PPT 与 `docs/05`、`docs/06` 引用同一份文件，不手抄数字。
+
+## 前端工作台（W1 交付）
+
+`frontend/` 已从"整班序列重放联调页"升级为学生 / 教师 / 管理员三套工作台：
+Vue Router + Pinia 会话 + 统一 Axios 客户端 + 路由角色守卫，Element Plus 组件与
+ECharts 图表均带加载 / 空 / 错误三态。
+
+后端 M1–M6 业务接口尚未实现，因此前端默认启用**明确标注的本地 Mock**
+（`VITE_USE_MOCK=true`），路径与字段名严格对齐 `requirements/需求池.md`；
+关闭 Mock 即走真实 `/api/v1`，页面代码不需要改。详见 `frontend/README.md`。
+
+```powershell
+cd frontend
+npm install
+npm run dev        # http://127.0.0.1:5173，顶栏显示"演示数据（本地 Mock）"
+npm run build      # vue-tsc 严格类型检查 + 产物
+npm run test:mock  # Mock 层 24 项业务断言
+```
+
+演示账号：`student_demo` / `teacher_demo` / `admin_demo`，口令 `KTrackDemo123!`；
+学生加入班级的邀请码 `KT2026`。
 
 ## 演示数据说明
 
