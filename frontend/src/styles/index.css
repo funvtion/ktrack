@@ -1,0 +1,219 @@
+/* =========================================================
+   KTrack 设计基线
+   统一色板、间距、圆角与 Element Plus 变量，三套工作台共用。
+   ========================================================= */
+
+:root {
+  --kt-primary: #2f6bff;
+  --kt-primary-deep: #1e4fd8;
+  --kt-accent: #14b8a6;
+  --kt-warning: #f59e0b;
+  --kt-danger: #ef4444;
+  --kt-success: #22c55e;
+
+  --kt-bg: #f2f5fa;
+  --kt-surface: #ffffff;
+  --kt-sidebar: #0f1f3d;
+  --kt-sidebar-soft: #1b2f57;
+
+  --kt-text: #1f2a37;
+  --kt-text-secondary: #56637a;
+  --kt-text-muted: #8a94a6;
+  --kt-border: #e3e8f0;
+
+  --kt-radius: 12px;
+  --kt-radius-sm: 8px;
+  --kt-shadow-sm: 0 1px 2px rgba(16, 32, 64, 0.06);
+  --kt-shadow: 0 6px 20px rgba(16, 32, 64, 0.08);
+  --kt-shadow-lg: 0 18px 44px rgba(16, 32, 64, 0.16);
+
+  --el-color-primary: #2f6bff;
+  --el-color-primary-light-3: #6b93ff;
+  --el-color-primary-light-5: #97b3ff;
+  --el-color-primary-light-7: #c3d3ff;
+  --el-color-primary-light-8: #d9e3ff;
+  --el-color-primary-light-9: #eef3ff;
+  --el-color-primary-dark-2: #1e4fd8;
+  --el-border-radius-base: 8px;
+  --el-font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--kt-bg);
+  color: var(--kt-text);
+  font-family: var(--el-font-family);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  font-weight: 600;
+  color: var(--kt-text);
+}
+
+a {
+  color: var(--kt-primary);
+  text-decoration: none;
+}
+
+/* ---------- 通用布局 ---------- */
+.kt-page {
+  padding: 22px 26px 40px;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.kt-card {
+  background: var(--kt-surface);
+  border: 1px solid var(--kt-border);
+  border-radius: var(--kt-radius);
+  box-shadow: var(--kt-shadow-sm);
+}
+
+.kt-card--pad {
+  padding: 20px 22px;
+}
+
+.kt-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.kt-grid--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.kt-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.kt-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 1100px) {
+  .kt-grid--4,
+  .kt-grid--3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .kt-page {
+    padding: 14px;
+  }
+  .kt-grid--4,
+  .kt-grid--3,
+  .kt-grid--2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- 文本 ---------- */
+.kt-muted {
+  color: var(--kt-text-muted);
+}
+
+.kt-secondary {
+  color: var(--kt-text-secondary);
+}
+
+.kt-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.kt-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.kt-section-title::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--kt-primary);
+}
+
+.kt-mono {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+}
+
+.kt-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Mock 提示条 ---------- */
+.kt-mock-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  margin-bottom: 16px;
+  border: 1px dashed #f0c36b;
+  border-radius: var(--kt-radius-sm);
+  background: #fffaf0;
+  color: #8a5a00;
+  font-size: 13px;
+}
+
+/* ---------- Element Plus 微调 ---------- */
+.el-table {
+  --el-table-border-color: var(--kt-border);
+  --el-table-header-bg-color: #f7f9fd;
+  --el-table-header-text-color: var(--kt-text-secondary);
+}
+
+.el-table th.el-table__cell {
+  font-weight: 600;
+}
+
+.el-card {
+  border-radius: var(--kt-radius);
+}
+
+.el-button--primary {
+  --el-button-bg-color: var(--kt-primary);
+  --el-button-border-color: var(--kt-primary);
+}
+
+.el-menu {
+  border-right: none;
+}
+
+/* 进入页面的轻微上浮，避免整页硬切 */
+.kt-fade-enter-active,
+.kt-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.kt-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.kt-fade-leave-to {
+  opacity: 0;
+}

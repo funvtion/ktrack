@@ -5,6 +5,11 @@ import vue from '@vitejs/plugin-vue'
 // 这样同一份构建产物在 dev / compose / CI 三处都不用改。
 export default defineConfig({
   plugins: [vue()],
+  resolve: {
+    alias: {
+      '@': '/src',
+    },
+  },
   server: {
     host: '0.0.0.0',
     port: 5173,
@@ -18,5 +23,6 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: true,
+    chunkSizeWarningLimit: 1200,
   },
 })
