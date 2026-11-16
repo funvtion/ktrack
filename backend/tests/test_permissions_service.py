@@ -505,3 +505,24 @@ class TestConcurrentDuplicateGrant:
             .where(ClassTeacher.class_id == CLASS_ID, ClassTeacher.teacher_id == target)
         )
         assert count == 1
+
+
+class TestCourseLock:
+    """M2 写入口的公共课程锁入口契约（SQLite 忽略 FOR UPDATE，只验调用与返回）。"""
+
+    async def test_lock_existing_course_returns_true(self, session: AsyncSession) -> None:
+        assert await perm.lock_course(session, course_id=COURSE_ID) is True
+
+    async def test_lock_missing_course_returns_false(self, session: AsyncSession) -> None:
+        # 课程不存在返回 False，由调用方按权限契约统一 403，不做存在性探测
+        assert await perm.lock_course(session, course_id=NEW_COURSE_ID) is False
+
+    async def test_lock_does_not_open_or_close_transaction(self, session: AsyncSession) -> None:
+        # 只发一条加锁查询：不 commit、不 rollback，调用后同一 session 仍可继续读写
+        assert await perm.lock_course(session, course_id=COURSE_ID) is True
+        session.add(
+            ClassGroup(id=NEW_CLASS_ID, course_id=COURSE_ID, teacher_id=TEACHER_ID, name="锁后建班")
+        )
+        await session.flush()
+        assert await session.get(ClassGroup, NEW_CLASS_ID) is not None
+        await session.rollback()
