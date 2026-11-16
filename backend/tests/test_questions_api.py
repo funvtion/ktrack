@@ -131,7 +131,7 @@ class TestQuestionCrud:
     async def test_create_four_types_ok(self, client: httpx.AsyncClient) -> None:
         headers = await _teacher(client)
         for i, qtype in enumerate(["single_choice", "multiple_choice", "true_false", "fill_blank"]):
-            resp = await _create(client, headers, qtype=qtype, code=f"Q-T{ i }")
+            resp = await _create(client, headers, qtype=qtype, code=f"Q-T{i}")
             assert resp.status_code == 201, resp.text
             body = resp.json()
             assert body["question_type"] == qtype
@@ -149,7 +149,7 @@ class TestQuestionCrud:
         ]
         for i, (qtype, options, answer) in enumerate(cases):
             resp = await _create(
-                client, headers, qtype=qtype, code=f"Q-BAD-{ i }", options=options, answer=answer
+                client, headers, qtype=qtype, code=f"Q-BAD-{i}", options=options, answer=answer
             )
             assert resp.status_code == 422, f"{qtype}: {resp.text}"
 
@@ -242,6 +242,19 @@ class TestGenerateAndTest:
         assert body["conflict_reason"] is None
         ids = [q["id"] for q in body["questions"]]
         assert len(set(ids)) == 2  # 无重复
+
+    async def test_generate_uses_same_course_descendants(self, client: httpx.AsyncClient) -> None:
+        headers = await _teacher(client)
+        resp = await client.post(
+            "/api/v1/tests/generate",
+            json={
+                "knowledge_point_id": str(KP_ALG),
+                "difficulty_quotas": [{"difficulty": 1, "count": 1}],
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        assert [row["code"] for row in resp.json()["questions"]] == ["Q-LINEAR-1"]
 
     async def test_generate_unsolvable_returns_conflict(self, client: httpx.AsyncClient) -> None:
         headers = await _teacher(client)

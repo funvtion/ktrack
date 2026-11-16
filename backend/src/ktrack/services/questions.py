@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import io
+import random
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -32,6 +33,8 @@ from ..db.models import (
     Test,
     TestQuestion,
 )
+from . import permissions as permissions_service
+from .knowledge_graph import descendant_ids
 
 _PUBLISHED = QuestionStatus.PUBLISHED.value
 
@@ -432,29 +435,51 @@ async def generate_test(
     *,
     knowledge_point_id: UUID,
     difficulty_quotas: list[dict],
+    teacher_id: UUID,
+    is_admin: bool = False,
+    rng: random.Random | None = None,
 ) -> dict:
-    """按知识点 + 难度配额抽已发布题目，无重复；配额不足返回冲突原因而非部分成功。"""
-    await _require_kp(session, knowledge_point_id)
+    """按知识点子树 + 难度配额抽已发布题目；无解返回空卷，不部分成功。"""
+    root = await _require_kp(session, knowledge_point_id)
+    if not is_admin:
+        await permissions_service.ensure_course_teacher(
+            session, teacher_id=teacher_id, course_id=root.course_id
+        )
+    candidate_point_ids = await descendant_ids(session, course_id=root.course_id, root_id=root.id)
+    candidate_rows = await session.scalars(
+        select(Question)
+        .join(KnowledgePoint, KnowledgePoint.id == Question.knowledge_point_id)
+        .where(
+            Question.course_id == root.course_id,
+            Question.knowledge_point_id.in_(candidate_point_ids),
+            Question.status == _PUBLISHED,
+            Question.is_deleted.is_(False),
+        )
+        .order_by(
+            KnowledgePoint.sort_order,
+            KnowledgePoint.code,
+            KnowledgePoint.id,
+            Question.code,
+            Question.id,
+        )
+    )
+    by_difficulty: dict[int, list[Question]] = {}
+    for question in candidate_rows:
+        by_difficulty.setdefault(question.difficulty, []).append(question)
+
     selected: list[Question] = []
     selected_ids: set[UUID] = set()
     problems: list[str] = []
+    chooser = rng or random.SystemRandom()
     for quota in difficulty_quotas:
         difficulty = quota["difficulty"]
         need = quota["count"]
-        candidates = await session.scalars(
-            select(Question).where(
-                Question.knowledge_point_id == knowledge_point_id,
-                Question.difficulty == difficulty,
-                Question.status == _PUBLISHED,
-                Question.is_deleted.is_(False),
-            )
-        )
-        pool = [q for q in candidates if q.id not in selected_ids]
+        pool = [q for q in by_difficulty.get(difficulty, ()) if q.id not in selected_ids]
         if len(pool) < need:
             problems.append(f"难度 {difficulty} 可用题不足：需要 {need}，仅 {len(pool)} 道")
-            take = pool
+            take = chooser.sample(pool, len(pool))
         else:
-            take = pool[:need]
+            take = chooser.sample(pool, need)
         selected.extend(take)
         selected_ids.update(q.id for q in take)
 

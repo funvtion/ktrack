@@ -12,12 +12,13 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import delete, inspect, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from ktrack.core.config import get_settings
 from ktrack.core.security import get_blacklist
-from ktrack.db import Base, get_session
+from ktrack.db import Base, Course, KnowledgePoint, KnowledgePointPrerequisite, get_session
 from ktrack.db.models import ClassTeacher, RoleName, User, UserRole
 from ktrack.db.seed import (
     CLASS_ID,
@@ -35,6 +36,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _database_name(url: str) -> str:
     return urlsplit(url.replace("+asyncpg", "")).path.removeprefix("/")
+
+
+async def _assert_integrity_error(session: AsyncSession, edge: KnowledgePointPrerequisite) -> None:
+    session.add(edge)
+    with pytest.raises(IntegrityError):
+        await session.flush()
+    await session.rollback()
 
 
 @pytest.mark.skipif(
@@ -73,6 +81,96 @@ async def test_alembic_head_and_seed_are_reproducible(
         "knowledge_points": 5,
         "questions": 5,
     }
+
+    async with factory() as session:
+        test_course_id = uuid4()
+        other_course_id = uuid4()
+        dependent_id = uuid4()
+        prerequisite_id = uuid4()
+        other_point_id = uuid4()
+        session.add(
+            Course(
+                id=test_course_id,
+                code=f"GRAPH-{test_course_id.hex[:8]}",
+                name="前驱图约束测试课程",
+                semester="2026-Fall",
+                owner_id=TEACHER_ID,
+            )
+        )
+        session.add_all(
+            [
+                KnowledgePoint(
+                    id=dependent_id,
+                    course_id=test_course_id,
+                    code="DEPENDENT",
+                    name="被依赖节点",
+                ),
+                KnowledgePoint(
+                    id=prerequisite_id,
+                    course_id=test_course_id,
+                    code="PREREQUISITE",
+                    name="前驱节点",
+                ),
+            ]
+        )
+        session.add(
+            Course(
+                id=other_course_id,
+                code=f"TEST-{other_course_id.hex[:8]}",
+                name="另一门测试课程",
+                semester="2026-Fall",
+                owner_id=TEACHER_ID,
+            )
+        )
+        session.add(
+            KnowledgePoint(
+                id=other_point_id,
+                course_id=other_course_id,
+                code="OTHER",
+                name="其他课程节点",
+            )
+        )
+        await session.commit()
+
+        try:
+            session.add(
+                KnowledgePointPrerequisite(
+                    course_id=test_course_id,
+                    knowledge_point_id=dependent_id,
+                    prerequisite_id=prerequisite_id,
+                )
+            )
+            await session.commit()
+            await _assert_integrity_error(
+                session,
+                KnowledgePointPrerequisite(
+                    course_id=test_course_id,
+                    knowledge_point_id=dependent_id,
+                    prerequisite_id=prerequisite_id,
+                ),
+            )
+            await _assert_integrity_error(
+                session,
+                KnowledgePointPrerequisite(
+                    course_id=test_course_id,
+                    knowledge_point_id=dependent_id,
+                    prerequisite_id=dependent_id,
+                ),
+            )
+            await _assert_integrity_error(
+                session,
+                KnowledgePointPrerequisite(
+                    course_id=test_course_id,
+                    knowledge_point_id=dependent_id,
+                    prerequisite_id=other_point_id,
+                ),
+            )
+        finally:
+            await session.rollback()
+            await session.execute(
+                delete(Course).where(Course.id.in_([test_course_id, other_course_id]))
+            )
+            await session.commit()
     await engine.dispose()
 
 

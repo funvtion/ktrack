@@ -19,9 +19,11 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Text,
@@ -190,6 +192,8 @@ class KnowledgePoint(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "knowledge_points"
     __table_args__ = (
         UniqueConstraint("course_id", "code"),
+        # Composite FK targets use this key to enforce same-course graph edges.
+        UniqueConstraint("course_id", "id", name="uq_knowledge_points_course_id_id"),
         CheckConstraint("parent_id IS NULL OR parent_id <> id", name="not_own_parent"),
     )
 
@@ -203,6 +207,41 @@ class KnowledgePoint(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+
+
+class KnowledgePointPrerequisite(Base):
+    """有向前驱边；与 ``KnowledgePoint.parent_id`` 知识点树关系分离。"""
+
+    __tablename__ = "kp_prerequisites"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "course_id",
+            "knowledge_point_id",
+            "prerequisite_id",
+            name="pk_kp_prerequisites",
+        ),
+        ForeignKeyConstraint(
+            ["course_id", "knowledge_point_id"],
+            ["knowledge_points.course_id", "knowledge_points.id"],
+            name="fk_kp_prerequisites_knowledge_point_same_course",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["course_id", "prerequisite_id"],
+            ["knowledge_points.course_id", "knowledge_points.id"],
+            name="fk_kp_prerequisites_prerequisite_same_course",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("knowledge_point_id <> prerequisite_id", name="not_self_prerequisite"),
+        Index("ix_kp_prerequisites_prerequisite_id", "course_id", "prerequisite_id"),
+    )
+
+    course_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    knowledge_point_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    prerequisite_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class Question(UUIDPrimaryKeyMixin, TimestampMixin, Base):
