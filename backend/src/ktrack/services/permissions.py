@@ -164,6 +164,26 @@ async def lock_class(session: AsyncSession, *, class_id: UUID) -> None:
     await session.execute(select(ClassGroup.id).where(ClassGroup.id == class_id).with_for_update())
 
 
+async def lock_course(session: AsyncSession, *, course_id: UUID) -> bool:
+    """在调用方既有事务内锁定课程行（M2 写入口的唯一课程锁入口）。
+
+    契约（A 交付，B/C/D 共用，不得各自写锁语句）：
+
+    - **不创建事务、不提交、不回滚**：只发一条 ``SELECT courses.id ... FOR UPDATE``，
+      复用调用方请求作用域的 ``AsyncSession``；调用方负责提交或整体回滚。
+    - 必须先完成鉴权与输入校验再调用；错误的先后顺序不改变结果，但先鉴权可避免
+      未授权请求占用课程锁。
+    - 返回 ``True`` 表示课程行存在并已加锁；返回 ``False`` 表示课程行不存在或已被
+      并发删除，调用方应按权限契约返回 403（与"无授课权限"同一状态，避免存在性探测），
+      不要返回 404。
+    - PostgreSQL 上同课程写入串行化；SQLite 测试环境忽略 ``FOR UPDATE``，测试里只能
+      验证调用顺序与返回值，不能验证真实串行化。
+    - 只覆盖本课程的读图、防环和写入；持锁期间禁止调用 LLM、外部网络或长耗时任务。
+    """
+    locked = await session.scalar(select(Course.id).where(Course.id == course_id).with_for_update())
+    return locked is not None
+
+
 async def list_class_teachers(session: AsyncSession, *, class_id: UUID) -> list[dict[str, object]]:
     """单个教学班的授课教师列表（班级—教师多对多）。"""
     rows = await session.execute(
