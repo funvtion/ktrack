@@ -5,6 +5,7 @@ import type {
   KnowledgePoint,
   KnowledgeSearchItem,
   Page,
+  PrerequisiteRelation,
 } from './types'
 
 export interface CourseQuery {
@@ -35,10 +36,11 @@ export const courseApi = {
   updatePoint: (id: string, payload: Partial<KnowledgePointPayload>) =>
     put<KnowledgePoint>(`/knowledge-points/${id}`, payload),
   deletePoint: (id: string) => del<{ ok: boolean }>(`/knowledge-points/${id}`),
-  addPrerequisite: (id: string, prerequisiteId: string) =>
-    post<{ ok: boolean }>(`/knowledge-points/${id}/prerequisites`, {
-      prerequisite_id: prerequisiteId,
-    }),
+  addPrerequisite: (courseId: string, knowledgePointId: string, prerequisiteId: string) =>
+    post<PrerequisiteRelation>(
+      `/courses/${courseId}/knowledge-points/${knowledgePointId}/prerequisites`,
+      { prerequisite_id: prerequisiteId },
+    ),
   search: (search: string) =>
     get<KnowledgeSearchItem[]>('/knowledge-points', { search }),
 }

@@ -144,6 +144,42 @@ export interface PrerequisiteEdge {
   prerequisite_name: string
 }
 
+/** 与后端 `PrerequisiteOut` 对齐：新增前驱关系成功（201 Created） */
+export interface PrerequisiteRelation {
+  course_id: string
+  knowledge_point_id: string
+  prerequisite_id: string
+}
+
+/** 后端 M2 写接口的稳定业务码（`backend/src/ktrack/api/prerequisites.py`） */
+export type M2ErrorCode =
+  | 'invalid_format'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'missing_node'
+  | 'cross_course'
+  | 'duplicate_relation'
+  | 'prerequisite_cycle'
+
+/** 成环时 `cycle_path` 为闭合节点 ID 路径，首尾相同，例如 `[B, A, B]` */
+export interface M2ErrorDetails {
+  cycle_path?: string[]
+  /** `invalid_format` 等场景的补充信息，页面不依赖具体结构 */
+  [key: string]: unknown
+}
+
+/** 与后端 `M2ErrorBody` 对齐 */
+export interface M2ErrorBody {
+  code: M2ErrorCode
+  message: string
+  details: M2ErrorDetails
+}
+
+/** 与后端 `M2ErrorOut` 对齐：M2 路由 401/403/404/409/422 的统一错误包络 */
+export interface M2ErrorResponse {
+  error: M2ErrorBody
+}
+
 /* ------------------------------ 题库与组卷 ------------------------------ */
 
 export interface QuestionOption {
