@@ -36,7 +36,8 @@ async def add_prerequisite(
     if not is_admin:
         await permissions.ensure_course_teacher(session, teacher_id=teacher_id, course_id=course_id)
     if not await permissions.lock_course(session, course_id=course_id):
-        raise HTTPException(status_code=403, detail="not a course teacher")
+        message = "course not found or access denied" if is_admin else "not a course teacher"
+        raise HTTPException(status_code=403, detail=message)
 
     points = await session.execute(
         select(KnowledgePoint.id, KnowledgePoint.course_id).where(
@@ -82,10 +83,12 @@ async def add_prerequisite(
     try:
         await session.flush()
     except IntegrityError as exc:
-        await session.rollback()
-        raise PrerequisiteError(
-            409, "duplicate_relation", "prerequisite relation conflicts"
-        ) from exc
+        diagnostic = getattr(exc.orig, "diag", None)
+        if getattr(diagnostic, "constraint_name", None) == "pk_kp_prerequisites":
+            raise PrerequisiteError(
+                409, "duplicate_relation", "prerequisite relation already exists"
+            ) from exc
+        raise
     return {
         "course_id": course_id,
         "knowledge_point_id": knowledge_point_id,

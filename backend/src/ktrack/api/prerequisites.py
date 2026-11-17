@@ -49,6 +49,10 @@ class M2Route(APIRoute):
                     code = "unauthorized"
                 elif exc.status_code == 403:
                     code = "forbidden"
+                elif exc.status_code == 404:
+                    code = "missing_node"
+                elif exc.status_code == 409:
+                    code = "duplicate_relation"
                 else:
                     code = "invalid_format"
                 return _error(exc.status_code, code, str(exc.detail))

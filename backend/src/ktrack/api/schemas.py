@@ -234,12 +234,15 @@ class PrerequisiteCreateIn(BaseModel):
 
 class M2ErrorDetails(BaseModel):
     cycle_path: list[UUID] | None = None
+    errors: list[dict] | None = None
+    line: int | None = None
+    reason: str | None = None
 
 
 class M2ErrorBody(BaseModel):
     code: str
     message: str
-    details: dict = Field(default_factory=dict)
+    details: M2ErrorDetails = Field(default_factory=M2ErrorDetails)
 
 
 class M2ErrorOut(BaseModel):
