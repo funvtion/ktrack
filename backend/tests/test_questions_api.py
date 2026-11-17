@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from ktrack.core.security import get_blacklist
 from ktrack.db import Base, get_session
+from ktrack.db.models import Course, KnowledgePoint
 from ktrack.db.seed import (
     COURSE_ID,
     DEMO_PASSWORD,
@@ -30,6 +31,8 @@ KP_ALG = UUID("40000000-0000-0000-0000-000000000001")
 KP_LINEAR = UUID("40000000-0000-0000-0000-000000000002")
 KP_QUAD = UUID("40000000-0000-0000-0000-000000000003")
 KP_FUNC = UUID("40000000-0000-0000-0000-000000000004")
+OTHER_COURSE_ID = UUID("20000000-0000-0000-0000-000000000099")
+OTHER_KP_ID = UUID("40000000-0000-0000-0000-000000000099")
 
 PASSWORD = "Passw0rd!"
 
@@ -89,6 +92,125 @@ async def _teacher(client: httpx.AsyncClient) -> dict[str, str]:
 
 async def _student(client: httpx.AsyncClient) -> dict[str, str]:
     return _auth(await _login(client, "student_demo"))
+
+
+@pytest.mark.asyncio
+async def test_prerequisite_write_returns_m2_envelope_and_cycle_path(
+    client: httpx.AsyncClient,
+) -> None:
+    teacher = await _teacher(client)
+    endpoint = f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites"
+    payload = {"prerequisite_id": str(KP_ALG)}
+
+    created = await client.post(endpoint, json=payload, headers=teacher)
+    assert created.status_code == 201, created.text
+    assert created.json()["prerequisite_id"] == str(KP_ALG)
+
+    duplicate = await client.post(endpoint, json=payload, headers=teacher)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "duplicate_relation"
+
+    cycle = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_ALG}/prerequisites",
+        json={"prerequisite_id": str(KP_LINEAR)},
+        headers=teacher,
+    )
+    assert cycle.status_code == 422
+    assert cycle.json()["error"]["code"] == "prerequisite_cycle"
+    assert cycle.json()["error"]["details"]["cycle_path"] == [
+        str(KP_ALG),
+        str(KP_LINEAR),
+        str(KP_ALG),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prerequisite_write_auth_and_validation_use_m2_envelope(
+    client: httpx.AsyncClient,
+) -> None:
+    endpoint = f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites"
+    payload = {"prerequisite_id": str(KP_ALG)}
+
+    unauthenticated = await client.post(endpoint, json=payload)
+    assert unauthenticated.status_code == 401
+    assert unauthenticated.json()["error"]["code"] == "unauthorized"
+
+    forbidden = await client.post(endpoint, json=payload, headers=await _student(client))
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["code"] == "forbidden"
+
+    malformed = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/not-a-uuid/prerequisites",
+        json=payload,
+        headers=await _teacher(client),
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "invalid_format"
+    assert isinstance(malformed.json()["error"]["details"]["errors"], list)
+
+
+@pytest.mark.asyncio
+async def test_prerequisite_write_rejects_cross_course_and_self_cycle(
+    client: httpx.AsyncClient,
+) -> None:
+    session_generator = app.dependency_overrides[get_session]()
+    session = await anext(session_generator)
+    try:
+        session.add(
+            Course(
+                id=OTHER_COURSE_ID,
+                code="OTHER-COURSE",
+                name="Other course",
+                semester="2026-Fall",
+                owner_id=UUID("10000000-0000-0000-0000-000000000002"),
+            )
+        )
+        session.add(
+            KnowledgePoint(
+                id=OTHER_KP_ID,
+                course_id=OTHER_COURSE_ID,
+                code="OTHER-KP",
+                name="Other knowledge point",
+            )
+        )
+        await session.commit()
+    finally:
+        await session_generator.aclose()
+
+    teacher = await _teacher(client)
+    cross_course = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites",
+        json={"prerequisite_id": str(OTHER_KP_ID)},
+        headers=teacher,
+    )
+    assert cross_course.status_code == 422
+    assert cross_course.json()["error"]["code"] == "cross_course"
+
+    self_cycle = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites",
+        json={"prerequisite_id": str(KP_LINEAR)},
+        headers=teacher,
+    )
+    assert self_cycle.status_code == 422
+    assert self_cycle.json()["error"]["code"] == "prerequisite_cycle"
+    assert self_cycle.json()["error"]["details"]["cycle_path"] == [
+        str(KP_LINEAR),
+        str(KP_LINEAR),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prerequisite_write_missing_node_uses_m2_error_code(
+    client: httpx.AsyncClient,
+) -> None:
+    missing_id = UUID("49999999-0000-0000-0000-000000000099")
+    response = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites",
+        json={"prerequisite_id": str(missing_id)},
+        headers=await _teacher(client),
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "missing_node"
 
 
 def _payload(

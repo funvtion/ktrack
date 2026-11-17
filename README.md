@@ -69,7 +69,7 @@ backend/src/ktrack/engine/   算法层：bkt / mastery / recommend / dataset / e
                                由 tests/test_engine_purity.py 用 AST 扫描强制
 backend/src/ktrack/api/      路由与请求校验
 backend/src/ktrack/services/ 认证、权限、题库/组卷、知识点子树与 LLM Provider
-backend/src/ktrack/db/       本 PR12 候选 18 张 ORM 表、会话基座、幂等演示种子
+backend/src/ktrack/db/       主干 18 张 ORM 表、会话基座、幂等演示种子
 backend/migrations/          Alembic 环境与版本化迁移
 backend/scripts/             seed_db / gen_data / eval / bench_replay / profile_replay / load_images
 frontend/                    Vue 3 三角色工作台（学生/教师/管理员）+ 本地 Mock 层
@@ -97,11 +97,11 @@ make bench    # 序列重放 朴素双层循环 vs 向量化：5.1x / 11.5x / 17
 
 产出直接写进 `docs/artifacts/`，答辩 PPT 与 `docs/05`、`docs/06` 引用同一份文件，不手抄数字。
 
-## 当前 PR12 候选与历史冻结基线
+## 当前基线与历史冻结记录
 
-2026-11-16 核对：主干为 `master@1ec43dc`（MR #13 文档冻结已合入），迁移 head 为 `20261103_0005`，有 17 张业务表。本分支 PR #12 的代码候选为 `3e71852dd91905e971fe7e3ca4a7e9cfdba0bb71`，已同步该主干，新增前驱关系表和单知识点子树组卷，head 为 `20261103_0006`、18 张业务表；PR 尚待组长决定合并。两种表数均不含 `alembic_version`。
+2026-11-17 核对：主干 `master@06ed82a` 含已合并 PR #12 与 MR #14，迁移 head `20261103_0006`，18 张业务表（不含 `alembic_version`）。MR #15 的单条前驱写入在功能分支待评审和合并。
 
-D 报告该 SHA 完整回归 327/0/0、PG 独立增量 9/0/0、静态门禁 5 项通过，覆盖率 83.11%。这是 D 的验收结果，本次文档修正未重跑测试；范围与外部证据包索引见 [PR12 验收结论](docs/PR12验收结论与M2后续协作清单-20261115.md)。前驱写入防环 API、知识点删除保护、M2 CSV 整批原子导入仍未交付。
+D 对 PR12 历史候选 `3e71852` 的验收详情见 [PR12 验收结论](docs/PR12验收结论与M2后续协作清单-20261115.md)；MR #15 的验收 SHA 和证据见 [算法协作说明](docs/算法模块进展与协作需求.md#d-验收索引mr-15)。删除保护、批量写入和 M2 CSV 仍待交付。
 
 [2026-11-13 冻结记录](docs/基线冻结记录-20261113.md)继续保留 `41180dc`、17 张表、0005 的历史状态，不代表 PR12 候选的结构。
 
@@ -111,7 +111,7 @@ D 报告该 SHA 完整回归 327/0/0、PG 独立增量 9/0/0、静态门禁 5 �
 Vue Router + Pinia 会话 + 统一 Axios 客户端 + 路由角色守卫，Element Plus 组件与
 ECharts 图表均带加载 / 空 / 错误三态。
 
-主干已具备 M1/M3 基础接口和授课关系接口；本 PR12 候选增加前驱表持久化及子树组卷，但完整 M2 API 以及 M4–M6 业务闭环仍未实现，因此前端默认启用**明确标注的本地 Mock**
+主干已具备 M1/M3 基础接口、授课关系、前驱表和子树组卷；完整 M2 API 以及 M4–M6 业务闭环仍未实现，前端默认启用明确标注的本地 Mock。
 （`VITE_USE_MOCK=true`），路径与字段名严格对齐 `requirements/需求池.md`；
 关闭 Mock 即走真实 `/api/v1`，页面代码不需要改。详见 `frontend/README.md`。
 
