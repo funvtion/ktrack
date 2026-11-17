@@ -1,0 +1,93 @@
+"""M2 prerequisite edge command service."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db.models import KnowledgePoint, KnowledgePointPrerequisite
+from ..engine.knowledge_graph import find_prerequisite_cycle_path
+from . import permissions
+
+
+class PrerequisiteError(Exception):
+    def __init__(self, status_code: int, code: str, message: str, **details: object) -> None:
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details
+        super().__init__(message)
+
+
+async def add_prerequisite(
+    session: AsyncSession,
+    *,
+    course_id: UUID,
+    knowledge_point_id: UUID,
+    prerequisite_id: UUID,
+    teacher_id: UUID,
+    is_admin: bool = False,
+) -> dict[str, UUID]:
+    """Authorize, lock, validate, detect cycles, then insert in the request transaction."""
+    if not is_admin:
+        await permissions.ensure_course_teacher(session, teacher_id=teacher_id, course_id=course_id)
+    if not await permissions.lock_course(session, course_id=course_id):
+        raise HTTPException(status_code=403, detail="not a course teacher")
+
+    points = await session.execute(
+        select(KnowledgePoint.id, KnowledgePoint.course_id).where(
+            KnowledgePoint.id.in_([knowledge_point_id, prerequisite_id])
+        )
+    )
+    point_courses = dict(points.all())
+    if knowledge_point_id not in point_courses or prerequisite_id not in point_courses:
+        raise PrerequisiteError(404, "missing_node", "knowledge point not found")
+    if any(
+        point_courses[node_id] != course_id for node_id in (knowledge_point_id, prerequisite_id)
+    ):
+        raise PrerequisiteError(422, "cross_course", "knowledge points must belong to the course")
+
+    rows = await session.execute(
+        select(
+            KnowledgePointPrerequisite.knowledge_point_id,
+            KnowledgePointPrerequisite.prerequisite_id,
+        ).where(KnowledgePointPrerequisite.course_id == course_id)
+    )
+    graph: dict[UUID, list[UUID]] = {}
+    for dependent, prerequisite in rows:
+        graph.setdefault(dependent, []).append(prerequisite)
+
+    if prerequisite_id in graph.get(knowledge_point_id, []):
+        raise PrerequisiteError(409, "duplicate_relation", "prerequisite relation already exists")
+
+    cycle = find_prerequisite_cycle_path(knowledge_point_id, prerequisite_id, graph)
+    if cycle is not None:
+        raise PrerequisiteError(
+            422,
+            "prerequisite_cycle",
+            "prerequisite relation creates a cycle",
+            cycle_path=list(cycle),
+        )
+
+    edge = KnowledgePointPrerequisite(
+        course_id=course_id,
+        knowledge_point_id=knowledge_point_id,
+        prerequisite_id=prerequisite_id,
+    )
+    session.add(edge)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise PrerequisiteError(
+            409, "duplicate_relation", "prerequisite relation conflicts"
+        ) from exc
+    return {
+        "course_id": course_id,
+        "knowledge_point_id": knowledge_point_id,
+        "prerequisite_id": prerequisite_id,
+    }

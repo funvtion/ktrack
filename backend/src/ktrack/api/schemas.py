@@ -228,6 +228,30 @@ class TestGenerateIn(BaseModel):
     difficulty_quotas: list[DifficultyQuota] = Field(min_length=1)
 
 
+class PrerequisiteCreateIn(BaseModel):
+    prerequisite_id: UUID
+
+
+class M2ErrorDetails(BaseModel):
+    cycle_path: list[UUID] | None = None
+
+
+class M2ErrorBody(BaseModel):
+    code: str
+    message: str
+    details: dict = Field(default_factory=dict)
+
+
+class M2ErrorOut(BaseModel):
+    error: M2ErrorBody
+
+
+class PrerequisiteOut(BaseModel):
+    course_id: UUID
+    knowledge_point_id: UUID
+    prerequisite_id: UUID
+
+
 class GeneratedQuestionOut(BaseModel):
     id: UUID
     code: str

@@ -91,6 +91,60 @@ async def _student(client: httpx.AsyncClient) -> dict[str, str]:
     return _auth(await _login(client, "student_demo"))
 
 
+@pytest.mark.asyncio
+async def test_prerequisite_write_returns_m2_envelope_and_cycle_path(
+    client: httpx.AsyncClient,
+) -> None:
+    teacher = await _teacher(client)
+    endpoint = f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites"
+    payload = {"prerequisite_id": str(KP_ALG)}
+
+    created = await client.post(endpoint, json=payload, headers=teacher)
+    assert created.status_code == 201, created.text
+    assert created.json()["prerequisite_id"] == str(KP_ALG)
+
+    duplicate = await client.post(endpoint, json=payload, headers=teacher)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "duplicate_relation"
+
+    cycle = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_ALG}/prerequisites",
+        json={"prerequisite_id": str(KP_LINEAR)},
+        headers=teacher,
+    )
+    assert cycle.status_code == 422
+    assert cycle.json()["error"]["code"] == "prerequisite_cycle"
+    assert cycle.json()["error"]["details"]["cycle_path"] == [
+        str(KP_ALG),
+        str(KP_LINEAR),
+        str(KP_ALG),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prerequisite_write_auth_and_validation_use_m2_envelope(
+    client: httpx.AsyncClient,
+) -> None:
+    endpoint = f"/api/v1/courses/{COURSE_ID}/knowledge-points/{KP_LINEAR}/prerequisites"
+    payload = {"prerequisite_id": str(KP_ALG)}
+
+    unauthenticated = await client.post(endpoint, json=payload)
+    assert unauthenticated.status_code == 401
+    assert unauthenticated.json()["error"]["code"] == "unauthorized"
+
+    forbidden = await client.post(endpoint, json=payload, headers=await _student(client))
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["code"] == "forbidden"
+
+    malformed = await client.post(
+        f"/api/v1/courses/{COURSE_ID}/knowledge-points/not-a-uuid/prerequisites",
+        json=payload,
+        headers=await _teacher(client),
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "invalid_format"
+
+
 def _payload(
     *,
     qtype: str = "single_choice",
