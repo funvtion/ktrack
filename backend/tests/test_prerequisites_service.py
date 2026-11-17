@@ -7,11 +7,26 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from ktrack.db import Base
 from ktrack.db.seed import COURSE_ID, KNOWLEDGE_POINT_ROWS, TEACHER_ID, seed_database
-from ktrack.services.prerequisites import PrerequisiteError, add_prerequisite
+from ktrack.services.prerequisites import (
+    PrerequisiteError,
+    _is_duplicate_edge_error,
+    add_prerequisite,
+)
+
+
+def test_integrity_error_detects_asyncpg_wrapped_constraint_only() -> None:
+    class DriverError(Exception):
+        constraint_name = "pk_kp_prerequisites"
+
+    wrapped = Exception("driver wrapper")
+    wrapped.__cause__ = DriverError()
+    assert _is_duplicate_edge_error(IntegrityError("insert", {}, wrapped))
+    assert not _is_duplicate_edge_error(IntegrityError("insert", {}, Exception("other")))
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: Any, _: Any) -> None:

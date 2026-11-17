@@ -23,6 +23,21 @@ class PrerequisiteError(Exception):
         super().__init__(message)
 
 
+def _is_duplicate_edge_error(exc: IntegrityError) -> bool:
+    """Read the named constraint from either a driver error or its wrapped cause."""
+    original = exc.orig
+    for error in (original, getattr(original, "__cause__", None)):
+        if error is None:
+            continue
+        diagnostic = getattr(error, "diag", None)
+        constraint = getattr(error, "constraint_name", None) or getattr(
+            diagnostic, "constraint_name", None
+        )
+        if constraint == "pk_kp_prerequisites":
+            return True
+    return False
+
+
 async def add_prerequisite(
     session: AsyncSession,
     *,
@@ -83,8 +98,7 @@ async def add_prerequisite(
     try:
         await session.flush()
     except IntegrityError as exc:
-        diagnostic = getattr(exc.orig, "diag", None)
-        if getattr(diagnostic, "constraint_name", None) == "pk_kp_prerequisites":
+        if _is_duplicate_edge_error(exc):
             raise PrerequisiteError(
                 409, "duplicate_relation", "prerequisite relation already exists"
             ) from exc
