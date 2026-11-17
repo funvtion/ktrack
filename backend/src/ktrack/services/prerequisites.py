@@ -89,12 +89,13 @@ async def add_prerequisite(
             cycle_path=list(cycle),
         )
 
-    edge = KnowledgePointPrerequisite(
-        course_id=course_id,
-        knowledge_point_id=knowledge_point_id,
-        prerequisite_id=prerequisite_id,
+    session.add(
+        KnowledgePointPrerequisite(
+            course_id=course_id,
+            knowledge_point_id=knowledge_point_id,
+            prerequisite_id=prerequisite_id,
+        )
     )
-    session.add(edge)
     try:
         await session.flush()
     except IntegrityError as exc:
