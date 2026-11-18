@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ktrack.engine.knowledge_graph import (
     descendant_closure,
+    find_batch_prerequisite_cycle,
     find_prerequisite_cycle_path,
     prerequisite_closure,
 )
@@ -70,3 +71,19 @@ def test_cycle_path_is_deterministic_for_multiple_paths() -> None:
     graph = {1: [], 2: [1], 3: [1], 4: [3, 2]}
 
     assert find_prerequisite_cycle_path(1, 4, graph) == (1, 4, 2, 1)
+
+
+def test_batch_cycle_detects_cycle_formed_by_multiple_new_edges() -> None:
+    graph = {1: [], 2: [], 3: []}
+    result = find_batch_prerequisite_cycle([(1, 2), (2, 3), (3, 1)], graph)
+    assert result == (2, (3, 1, 2, 3))
+    assert graph == {1: [], 2: [], 3: []}
+
+
+def test_batch_cycle_handles_existing_edges_self_loop_and_acyclic_input() -> None:
+    graph = {2: [1]}
+    assert find_batch_prerequisite_cycle([(3, 2), (1, 3)], graph) == (1, (1, 3, 2, 1))
+    assert find_batch_prerequisite_cycle([(3, 3)], graph) == (0, (3, 3))
+    assert find_batch_prerequisite_cycle([(3, 2)], graph) is None
+    assert find_batch_prerequisite_cycle([], graph) is None
+    assert graph == {2: [1]}

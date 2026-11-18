@@ -7,6 +7,7 @@ Question 单知识点外键、options/correct_answer 为 JSON dict）。
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -232,11 +233,23 @@ class PrerequisiteCreateIn(BaseModel):
     prerequisite_id: UUID
 
 
+class PrerequisiteEdgeIn(BaseModel):
+    knowledge_point_id: UUID
+    prerequisite_id: UUID
+
+
+class PrerequisiteBatchIn(BaseModel):
+    # Validate each edge in request order after whole-request validation.
+    edges: list[Any] = Field(json_schema_extra={"items": PrerequisiteEdgeIn.model_json_schema()})
+
+
 class M2ErrorDetails(BaseModel):
     cycle_path: list[UUID] | None = None
     errors: list[dict] | None = None
     line: int | None = None
     reason: str | None = None
+    edge_index: int | None = None
+    received: int | None = None
 
 
 class M2ErrorBody(BaseModel):
@@ -253,6 +266,12 @@ class PrerequisiteOut(BaseModel):
     course_id: UUID
     knowledge_point_id: UUID
     prerequisite_id: UUID
+
+
+class PrerequisiteBatchOut(BaseModel):
+    course_id: UUID
+    created_count: int
+    edges: list[PrerequisiteOut]
 
 
 class GeneratedQuestionOut(BaseModel):

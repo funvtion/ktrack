@@ -11,12 +11,20 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, require_roles
 from ..db import get_session
-from ..services.prerequisites import PrerequisiteError, add_prerequisite
-from .schemas import M2ErrorOut, PrerequisiteCreateIn, PrerequisiteOut
+from ..services.prerequisites import PrerequisiteError, add_prerequisite, add_prerequisites_batch
+from .schemas import (
+    M2ErrorOut,
+    PrerequisiteBatchIn,
+    PrerequisiteBatchOut,
+    PrerequisiteCreateIn,
+    PrerequisiteEdgeIn,
+    PrerequisiteOut,
+)
 
 
 def _error(status_code: int, code: str, message: str, **details: Any) -> JSONResponse:
@@ -61,6 +69,59 @@ class M2Route(APIRoute):
 
 
 router = APIRouter(route_class=M2Route)
+
+
+@router.post(
+    "/courses/{course_id}/prerequisites/batch",
+    response_model=PrerequisiteBatchOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={code: {"model": M2ErrorOut} for code in (401, 403, 404, 409, 422)},
+    summary="批量添加知识点前驱关系",
+)
+async def create_prerequisites_batch(
+    course_id: UUID,
+    payload: PrerequisiteBatchIn,
+    session: AsyncSession = Depends(get_session),
+    actor: CurrentUser = Depends(require_roles("teacher", "admin")),
+) -> PrerequisiteBatchOut:
+    try:
+        edges: list[tuple[UUID, UUID] | PrerequisiteError] = []
+        for index, item in enumerate(payload.edges):
+            try:
+                edge = PrerequisiteEdgeIn.model_validate(item)
+                edges.append((edge.knowledge_point_id, edge.prerequisite_id))
+            except ValidationError as exc:
+                edges.append(
+                    PrerequisiteError(
+                        422,
+                        "invalid_format",
+                        "edge validation failed",
+                        edge_index=index,
+                        errors=jsonable_encoder(exc.errors(include_context=False)),
+                    )
+                )
+        await add_prerequisites_batch(
+            session,
+            course_id=course_id,
+            edges=edges,
+            teacher_id=actor.user_id,
+            is_admin="admin" in actor.roles,
+        )
+        await session.commit()
+        return PrerequisiteBatchOut(
+            course_id=course_id,
+            created_count=len(edges),
+            edges=[
+                PrerequisiteOut(
+                    course_id=course_id, knowledge_point_id=edge[0], prerequisite_id=edge[1]
+                )
+                for edge in edges
+                if isinstance(edge, tuple)
+            ],
+        )
+    except Exception:
+        await session.rollback()
+        raise
 
 
 @router.post(
