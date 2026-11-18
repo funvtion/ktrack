@@ -10,7 +10,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException
 
 from ..engine.bkt import BKTParams, predict_correct, replay_matrix
-from . import auth, classes, questions, teaching, tests
+from . import auth, classes, prerequisites, questions, teaching, tests
 from .schemas import ReplayIn, ReplayOut
 
 router = APIRouter()
@@ -18,6 +18,7 @@ router.include_router(auth.router)
 router.include_router(classes.router)
 router.include_router(questions.router)
 router.include_router(tests.router)
+router.include_router(prerequisites.router)
 router.include_router(teaching.router)
 
 

@@ -76,7 +76,7 @@ CSV 导入行级报错都是真实实现的，所以界面交互经得起现场�
 | 用户 | `adminApi.users/setRole` | `GET /users`、`PUT /users/{id}/role` |
 | 班级 | `classApi.*` | `GET/POST /classes`、`POST /classes/join`、`GET/DELETE /classes/{id}/members`、`/classes/{id}/invite-codes`、`DELETE /invite-codes/{code}` |
 | 课程 | `courseApi.*` | `GET/POST /courses`、`GET/PUT /courses/{id}` |
-| 知识点 | `courseApi.tree/createPoint/updatePoint/deletePoint/addPrerequisite/search` | `GET /courses/{id}/knowledge-points/tree`、`POST /courses/{id}/knowledge-points`、`PUT/DELETE /knowledge-points/{id}`、`POST /knowledge-points/{id}/prerequisites`、`GET /knowledge-points?search=` |
+| 知识点 | `courseApi.tree/createPoint/updatePoint/deletePoint/addPrerequisite/search` | `GET /courses/{id}/knowledge-points/tree`、`POST /courses/{id}/knowledge-points`、`PUT/DELETE /knowledge-points/{id}`、`POST /courses/{course_id}/knowledge-points/{knowledge_point_id}/prerequisites`、`GET /knowledge-points?search=` |
 | 题库 | `questionApi.*` | `GET/POST /questions`、`GET/PUT/DELETE /questions/{id}`、`GET /questions/stats`、`POST /questions/import` |
 | 组卷 | `questionApi.generate/savePaper/papers/paper/publish` | `POST /tests/generate`、`POST /tests`、`GET /tests`、`GET /tests/{id}`、`POST /tests/{id}/publish` |
 | 作答 | `attemptApi.submit/result/history` | `POST /attempts`、`GET /attempts/{id}`、`GET /students/{id}/attempts` |
