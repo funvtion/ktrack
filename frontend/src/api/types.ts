@@ -161,11 +161,21 @@ export type M2ErrorCode =
   | 'duplicate_relation'
   | 'prerequisite_cycle'
 
-/** 成环时 `cycle_path` 为闭合节点 ID 路径，首尾相同，例如 `[B, A, B]` */
+/** 与后端 `M2ErrorDetails` 对齐：字段均可选，无附加信息时 `details` 为空对象 */
 export interface M2ErrorDetails {
+  /** 成环时闭合节点 ID 路径，首尾相同，例如 `[B, A, B]`（自环为 `[B, B]`） */
   cycle_path?: string[]
-  /** `invalid_format` 等场景的补充信息，页面不依赖具体结构 */
-  [key: string]: unknown
+  /** `invalid_format` 时为 FastAPI 校验错误数组 */
+  errors?: {
+    loc?: (string | number)[]
+    msg?: string
+    type?: string
+    [key: string]: unknown
+  }[]
+  /** 为后续批量/CSV 写入错误预留：出错行号 */
+  line?: number
+  /** 为后续批量/CSV 写入错误预留：拒绝原因 */
+  reason?: string
 }
 
 /** 与后端 `M2ErrorBody` 对齐 */
