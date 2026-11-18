@@ -23,6 +23,7 @@ import type {
   InviteCode,
   KnowledgeNode,
   LearningCurve,
+  M2ErrorCode,
   MasteryTable,
   Page,
   PaperDetail,
@@ -50,6 +51,28 @@ export class MockError extends Error {
   }
 }
 
+/**
+ * M2 新路由专用：按后端统一错误包络返回
+ * `{"error":{"code","message","details"}}`，旧接口仍用 `{detail}`。
+ */
+export class MockM2Error extends MockError {
+  readonly code: M2ErrorCode
+
+  readonly details: Record<string, unknown>
+
+  constructor(
+    status: number,
+    code: M2ErrorCode,
+    message: string,
+    details: Record<string, unknown> = {},
+  ) {
+    super(status, message)
+    this.name = 'MockM2Error'
+    this.code = code
+    this.details = details
+  }
+}
+
 interface Ctx {
   params: Record<string, string>
   query: Record<string, string>
@@ -64,13 +87,31 @@ interface Route {
   regex: RegExp
   handler: Handler
   auth: boolean
+  /** 成功状态码：前驱写入为 201，其余沿用 200 */
+  status: number
+  /** 是否使用 M2 统一错误包络（仅新路由） */
+  m2: boolean
 }
 
 const routes: Route[] = []
 
-function route(method: string, path: string, handler: Handler, auth = true): void {
+function route(
+  method: string,
+  path: string,
+  handler: Handler,
+  auth = true,
+  successStatus = 200,
+  m2Envelope = false,
+): void {
   const pattern = path.replace(/:([A-Za-z_]+)/g, '(?<$1>[^/]+)')
-  routes.push({ method, regex: new RegExp(`^${pattern}$`), handler, auth })
+  routes.push({
+    method,
+    regex: new RegExp(`^${pattern}$`),
+    handler,
+    auth,
+    status: successStatus,
+    m2: m2Envelope,
+  })
 }
 
 /* ------------------------------ 通用工具 ------------------------------ */
@@ -256,6 +297,30 @@ function closureOf(knowledgeId: string): string[] {
     }
   }
   return result
+}
+
+/**
+ * 沿现有前驱边找 `from -> ... -> to` 的简单路径（含首尾）。
+ * 新增边 `to` 依赖 `from` 后成环，环路径为 `to -> from -> ... -> to`。
+ */
+function prerequisitePath(from: string, to: string): string[] | null {
+  const queue: string[][] = [[from]]
+  const visited = new Set([from])
+  while (queue.length) {
+    const path = queue.shift() as string[]
+    const current = path[path.length - 1]
+    if (current === to) return path
+    const nextIds = db.prerequisites
+      .filter((edge) => edge.knowledge_id === current)
+      .map((edge) => edge.prerequisite_id)
+      .sort()
+    for (const nextId of nextIds) {
+      if (visited.has(nextId)) continue
+      visited.add(nextId)
+      queue.push([...path, nextId])
+    }
+  }
+  return null
 }
 
 function answeredQuestionIds(userId: string): Set<string> {
@@ -653,22 +718,34 @@ route('DELETE', '/knowledge-points/:id', (ctx) => {
   return { ok: true }
 })
 
-route('POST', '/knowledge-points/:id/prerequisites', (ctx) => {
-  requireRole(ctx, 'teacher', 'admin')
-  const target = db.knowledgePoints.find((kp) => kp.id === ctx.params.id)
-  const source = db.knowledgePoints.find((kp) => kp.id === String(ctx.body.prerequisite_id ?? ''))
-  if (!target || !source) throw new MockError(404, '知识点不存在')
-  if (target.course_id !== source.course_id) throw new MockError(422, '不允许跨课程建立前驱关系')
-  if (target.id === source.id) throw new MockError(422, '知识点不能以自己为前驱')
-  if (db.prerequisites.some((edge) => edge.knowledge_id === target.id && edge.prerequisite_id === source.id)) {
-    throw new MockError(409, '该前驱关系已存在')
-  }
-  if (closureOf(source.id).includes(target.id)) {
-    throw new MockError(409, `添加后成环：${kpName(source.id)} → ${kpName(target.id)} → ${kpName(source.id)}`)
-  }
-  db.prerequisites.push({ knowledge_id: target.id, prerequisite_id: source.id })
-  return { ok: true }
-})
+route(
+  'POST',
+  '/courses/:courseId/knowledge-points/:id/prerequisites',
+  (ctx) => {
+    requireRole(ctx, 'teacher', 'admin')
+    const courseId = String(ctx.params.courseId)
+    const target = db.knowledgePoints.find((kp) => kp.id === ctx.params.id)
+    const source = db.knowledgePoints.find((kp) => kp.id === String(ctx.body.prerequisite_id ?? ''))
+    if (!target || !source) throw new MockM2Error(404, 'missing_node', '知识点不存在')
+    if (target.course_id !== courseId || source.course_id !== courseId) {
+      throw new MockM2Error(422, 'cross_course', '知识点不属于该课程')
+    }
+    if (db.prerequisites.some((edge) => edge.knowledge_id === target.id && edge.prerequisite_id === source.id)) {
+      throw new MockM2Error(409, 'duplicate_relation', '该前驱关系已存在')
+    }
+    const path = prerequisitePath(source.id, target.id)
+    if (path) {
+      throw new MockM2Error(422, 'prerequisite_cycle', 'prerequisite relation creates a cycle', {
+        cycle_path: [target.id, ...path],
+      })
+    }
+    db.prerequisites.push({ knowledge_id: target.id, prerequisite_id: source.id })
+    return { course_id: courseId, knowledge_point_id: target.id, prerequisite_id: source.id }
+  },
+  true,
+  201,
+  true,
+)
 
 route('GET', '/knowledge-points', (ctx) => {
   requireUser(ctx)
@@ -1598,6 +1675,23 @@ export interface MockResponse {
   data: unknown
 }
 
+/** 非 M2 显式业务码时按状态码回退，与后端 HTTPException 映射保持一致 */
+const M2_FALLBACK_CODES: Record<number, M2ErrorCode> = {
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'missing_node',
+  409: 'duplicate_relation',
+  422: 'invalid_format',
+}
+
+function m2Envelope(
+  code: M2ErrorCode,
+  message: string,
+  details: Record<string, unknown> = {},
+): { error: { code: M2ErrorCode; message: string; details: Record<string, unknown> } } {
+  return { error: { code, message, details } }
+}
+
 export function handleMock(
   method: string,
   url: string,
@@ -1623,12 +1717,25 @@ export function handleMock(
     if (item.method !== method) continue
     const matched = item.regex.exec(path)
     if (!matched) continue
-    if (item.auth && !currentUser) return { status: 401, data: { detail: '未登录或令牌已失效' } }
+    if (item.auth && !currentUser) {
+      return item.m2
+        ? { status: 401, data: m2Envelope('unauthorized', '未登录或令牌已失效') }
+        : { status: 401, data: { detail: '未登录或令牌已失效' } }
+    }
     try {
       const data = item.handler({ params: matched.groups ?? {}, query, body, currentUser })
-      return { status: 200, data }
+      return { status: item.status, data }
     } catch (error) {
-      if (error instanceof MockError) return { status: error.status, data: { detail: error.message } }
+      if (error instanceof MockM2Error) {
+        return { status: error.status, data: m2Envelope(error.code, error.message, error.details) }
+      }
+      if (error instanceof MockError) {
+        if (item.m2) {
+          const code = M2_FALLBACK_CODES[error.status] ?? 'invalid_format'
+          return { status: error.status, data: m2Envelope(code, error.message) }
+        }
+        return { status: error.status, data: { detail: error.message } }
+      }
       throw error
     }
   }

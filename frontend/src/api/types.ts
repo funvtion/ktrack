@@ -176,6 +176,11 @@ export interface M2ErrorDetails {
   line?: number
   /** 为后续批量/CSV 写入错误预留：拒绝原因 */
   reason?: string
+  /**
+   * 批量写入的出错边下标（0 起）。
+   * 业务校验错误必带准确下标；数据库主键兜底冲突无法定位到具体边时为 null。
+   */
+  edge_index?: number | null
 }
 
 /** 与后端 `M2ErrorBody` 对齐 */

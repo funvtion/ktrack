@@ -31,6 +31,19 @@ function m2ErrorOf(err: unknown): M2ErrorBody | null {
   return body && typeof body.code === 'string' ? body : null
 }
 
+/**
+ * 批量前驱写入的重复边会带 edge_index（0 起）：
+ * 业务校验返回准确下标；DB 主键兜底冲突为 null，不能渲染成 0 或省略。
+ */
+function m2ErrorMessage(m2: M2ErrorBody): string {
+  if (m2.code === 'duplicate_relation') {
+    const index = m2.details.edge_index
+    if (index === null) return '整批原子写入冲突，无法定位到具体边'
+    if (typeof index === 'number') return `第 ${index + 1} 条前驱边已存在（下标 ${index}）`
+  }
+  return M2_ERROR_TEXT[m2.code] ?? m2.message
+}
+
 const route = useRoute()
 const router = useRouter()
 const courseId = computed(() => String(route.params.courseId))
@@ -205,9 +218,7 @@ async function submitPrerequisite(): Promise<void> {
       ElMessage.error(M2_ERROR_TEXT.prerequisite_cycle)
       return
     }
-    ElMessage.error(
-      (m2 ? M2_ERROR_TEXT[m2.code] : '') || (err instanceof Error ? err.message : '建立失败'),
-    )
+    ElMessage.error(m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : '建立失败')
   } finally {
     prerequisiteSaving.value = false
   }
