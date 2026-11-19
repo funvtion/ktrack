@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -14,8 +15,10 @@ from ktrack.db import Base
 from ktrack.db.seed import COURSE_ID, KNOWLEDGE_POINT_ROWS, TEACHER_ID, seed_database
 from ktrack.services.prerequisites import (
     PrerequisiteError,
+    _flush_batch,
     _is_duplicate_edge_error,
     add_prerequisite,
+    add_prerequisites_batch,
 )
 
 
@@ -27,6 +30,60 @@ def test_integrity_error_detects_asyncpg_wrapped_constraint_only() -> None:
     wrapped.__cause__ = DriverError()
     assert _is_duplicate_edge_error(IntegrityError("insert", {}, wrapped))
     assert not _is_duplicate_edge_error(IntegrityError("insert", {}, Exception("other")))
+
+
+@pytest.mark.asyncio
+async def test_batch_flush_maps_only_named_primary_key_conflict() -> None:
+    class DriverError(Exception):
+        constraint_name = "pk_kp_prerequisites"
+
+    session = AsyncMock()
+    conflict = IntegrityError("insert", {}, DriverError())
+    session.flush.side_effect = conflict
+    with pytest.raises(PrerequisiteError) as error:
+        await _flush_batch(session)
+    assert error.value.status_code == 409
+    assert error.value.code == "duplicate_relation"
+    assert error.value.details == {"edge_index": None}
+    session.rollback.assert_not_awaited()
+    other = IntegrityError("insert", {}, Exception("foreign key"))
+    session.flush.side_effect = other
+    with pytest.raises(IntegrityError) as raised:
+        await _flush_batch(session)
+    assert raised.value is other
+    session.rollback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_detects_combined_cycle_and_leaves_no_partial_edges() -> None:
+    from sqlalchemy import func, select
+
+    from ktrack.db.models import KnowledgePointPrerequisite
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            await seed_database(session)
+            first, second, third = (row[0] for row in KNOWLEDGE_POINT_ROWS[:3])
+            with pytest.raises(PrerequisiteError) as error:
+                await add_prerequisites_batch(
+                    session,
+                    course_id=COURSE_ID,
+                    teacher_id=TEACHER_ID,
+                    edges=[(first, second), (second, third), (third, first)],
+                )
+            assert error.value.code == "prerequisite_cycle"
+            assert error.value.details["edge_index"] == 2
+            assert error.value.details["cycle_path"] == [third, first, second, third]
+            assert (
+                await session.scalar(select(func.count()).select_from(KnowledgePointPrerequisite))
+                == 0
+            )
+    finally:
+        await engine.dispose()
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: Any, _: Any) -> None:

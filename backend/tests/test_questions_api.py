@@ -95,6 +95,47 @@ async def _student(client: httpx.AsyncClient) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
+async def test_batch_prerequisites_atomic_cycle_and_size(client: httpx.AsyncClient) -> None:
+    teacher = await _teacher(client)
+    url = f"/api/v1/courses/{COURSE_ID}/prerequisites/batch"
+    edge = {"knowledge_point_id": str(KP_ALG), "prerequisite_id": str(KP_LINEAR)}
+    reverse = {"knowledge_point_id": str(KP_LINEAR), "prerequisite_id": str(KP_ALG)}
+    response = await client.post(url, json={"edges": [edge, reverse]}, headers=teacher)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "prerequisite_cycle"
+    assert response.json()["error"]["details"]["edge_index"] == 1
+    created = await client.post(url, json={"edges": [edge]}, headers=teacher)
+    assert created.status_code == 201
+    assert created.json()["created_count"] == 1
+    assert created.json()["edges"][0]["knowledge_point_id"] == str(KP_ALG)
+    for count in (0, 101):
+        response = await client.post(url, json={"edges": [edge] * count}, headers=teacher)
+        assert response.status_code == 422
+        assert response.json()["error"]["details"]["received"] == count
+    response = await client.post(url, json={"edges": [reverse] * 100}, headers=teacher)
+    assert response.status_code == 422  # First edge closes a cycle; size 100 is accepted.
+    assert response.json()["error"]["code"] == "prerequisite_cycle"
+
+
+@pytest.mark.asyncio
+async def test_batch_first_error_follows_request_order_across_error_types(
+    client: httpx.AsyncClient,
+) -> None:
+    teacher = await _teacher(client)
+    url = f"/api/v1/courses/{COURSE_ID}/prerequisites/batch"
+    missing = {"knowledge_point_id": str(KP_ALG), "prerequisite_id": str(UUID(int=999))}
+    malformed = {"knowledge_point_id": "invalid", "prerequisite_id": str(KP_LINEAR)}
+    first_missing = await client.post(url, json={"edges": [missing, malformed]}, headers=teacher)
+    assert first_missing.status_code == 404
+    assert first_missing.json()["error"]["code"] == "missing_node"
+    assert first_missing.json()["error"]["details"]["edge_index"] == 0
+    first_format = await client.post(url, json={"edges": [malformed, missing]}, headers=teacher)
+    assert first_format.status_code == 422
+    assert first_format.json()["error"]["code"] == "invalid_format"
+    assert first_format.json()["error"]["details"]["edge_index"] == 0
+
+
+@pytest.mark.asyncio
 async def test_prerequisite_write_returns_m2_envelope_and_cycle_path(
     client: httpx.AsyncClient,
 ) -> None:

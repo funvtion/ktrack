@@ -83,3 +83,21 @@ def find_prerequisite_cycle_path(
                 parent_by_node[neighbor] = current
                 pending.append(neighbor)
     return None
+
+
+def find_batch_prerequisite_cycle(
+    edges: Sequence[tuple[Node, Node]],
+    direct_prerequisites: Mapping[Node, Sequence[Node]],
+) -> tuple[int, tuple[Node, ...]] | None:
+    """按输入顺序检查拟新增边，返回首条成环边的索引和闭合路径。
+
+    在私有图副本上逐条添加已检查的边，不修改输入。节点存在性、重复边、
+    课程权限及事务控制由调用方负责，索引仅供内部定位，不定义 API 字段。
+    """
+    graph = {node: list(prerequisites) for node, prerequisites in direct_prerequisites.items()}
+    for index, (knowledge_id, prerequisite_id) in enumerate(edges):
+        cycle = find_prerequisite_cycle_path(knowledge_id, prerequisite_id, graph)
+        if cycle is not None:
+            return index, cycle
+        graph.setdefault(knowledge_id, []).append(prerequisite_id)
+    return None
