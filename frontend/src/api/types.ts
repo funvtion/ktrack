@@ -144,6 +144,57 @@ export interface PrerequisiteEdge {
   prerequisite_name: string
 }
 
+/** 与后端 `PrerequisiteOut` 对齐：新增前驱关系成功（201 Created） */
+export interface PrerequisiteRelation {
+  course_id: string
+  knowledge_point_id: string
+  prerequisite_id: string
+}
+
+/** 后端 M2 写接口的稳定业务码（`backend/src/ktrack/api/prerequisites.py`） */
+export type M2ErrorCode =
+  | 'invalid_format'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'missing_node'
+  | 'cross_course'
+  | 'duplicate_relation'
+  | 'prerequisite_cycle'
+
+/** 与后端 `M2ErrorDetails` 对齐：字段均可选，无附加信息时 `details` 为空对象 */
+export interface M2ErrorDetails {
+  /** 成环时闭合节点 ID 路径，首尾相同，例如 `[B, A, B]`（自环为 `[B, B]`） */
+  cycle_path?: string[]
+  /** `invalid_format` 时为 FastAPI 校验错误数组 */
+  errors?: {
+    loc?: (string | number)[]
+    msg?: string
+    type?: string
+    [key: string]: unknown
+  }[]
+  /** 为后续批量/CSV 写入错误预留：出错行号 */
+  line?: number
+  /** 为后续批量/CSV 写入错误预留：拒绝原因 */
+  reason?: string
+  /**
+   * 批量写入的出错边下标（0 起）。
+   * 业务校验错误必带准确下标；数据库主键兜底冲突无法定位到具体边时为 null。
+   */
+  edge_index?: number | null
+}
+
+/** 与后端 `M2ErrorBody` 对齐 */
+export interface M2ErrorBody {
+  code: M2ErrorCode
+  message: string
+  details: M2ErrorDetails
+}
+
+/** 与后端 `M2ErrorOut` 对齐：M2 路由 401/403/404/409/422 的统一错误包络 */
+export interface M2ErrorResponse {
+  error: M2ErrorBody
+}
+
 /* ------------------------------ 题库与组卷 ------------------------------ */
 
 export interface QuestionOption {

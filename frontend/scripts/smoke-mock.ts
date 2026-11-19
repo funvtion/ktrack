@@ -288,4 +288,102 @@ for (let i = 0; i < 32; i += 1) {
 }
 check('相同条件重抽 32 次能抽到不同题', picks.size >= 2, `实际 ${picks.size} 种`)
 
+/* ------------------------- M2 前驱写入：契约同步回归 ------------------------- */
+
+console.log('\n[M2 前驱写入：新路径、201 响应与统一错误包络]')
+
+type M2Body = {
+  error?: { code?: string; message?: string; details?: { cycle_path?: string[] } }
+}
+
+const prereqCreated = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-quad/prerequisites', {
+  prerequisite_id: 'kp-func',
+}, teacherToken)
+const prereqCreatedData = prereqCreated.data as {
+  course_id: string
+  knowledge_point_id: string
+  prerequisite_id: string
+}
+check(
+  '课程级新路径返回 201 与 PrerequisiteOut 字段',
+  prereqCreated.status === 201 &&
+    prereqCreatedData.course_id === 'c-math' &&
+    prereqCreatedData.knowledge_point_id === 'kp-quad' &&
+    prereqCreatedData.prerequisite_id === 'kp-func',
+  JSON.stringify(prereqCreated),
+)
+
+const prereqDuplicate = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-quad/prerequisites', {
+  prerequisite_id: 'kp-func',
+}, teacherToken)
+check(
+  '重复边返回 409 duplicate_relation',
+  prereqDuplicate.status === 409 &&
+    (prereqDuplicate.data as M2Body).error?.code === 'duplicate_relation',
+  JSON.stringify(prereqDuplicate.data),
+)
+
+const prereqSelfLoop = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-ineq/prerequisites', {
+  prerequisite_id: 'kp-ineq',
+}, teacherToken)
+const selfLoopPath = (prereqSelfLoop.data as M2Body).error?.details?.cycle_path
+check(
+  '自环返回 422 prerequisite_cycle 且 cycle_path 为 [kp-ineq, kp-ineq]',
+  prereqSelfLoop.status === 422 &&
+    (prereqSelfLoop.data as M2Body).error?.code === 'prerequisite_cycle' &&
+    JSON.stringify(selfLoopPath) === JSON.stringify(['kp-ineq', 'kp-ineq']),
+  JSON.stringify(prereqSelfLoop.data),
+)
+
+const prereqIndirect = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-alg/prerequisites', {
+  prerequisite_id: 'kp-quad',
+}, teacherToken)
+const indirectPath = (prereqIndirect.data as M2Body).error?.details?.cycle_path
+check(
+  '间接成环路径首尾闭合（kp-alg → kp-quad → kp-linear → kp-alg）',
+  prereqIndirect.status === 422 &&
+    JSON.stringify(indirectPath) === JSON.stringify(['kp-alg', 'kp-quad', 'kp-linear', 'kp-alg']),
+  JSON.stringify(prereqIndirect.data),
+)
+
+const prereqCrossCourse = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-quad/prerequisites', {
+  prerequisite_id: 'kp-set',
+}, teacherToken)
+check(
+  '跨课程返回 422 cross_course',
+  prereqCrossCourse.status === 422 &&
+    (prereqCrossCourse.data as M2Body).error?.code === 'cross_course',
+  JSON.stringify(prereqCrossCourse.data),
+)
+
+const prereqMissing = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-quad/prerequisites', {
+  prerequisite_id: 'kp-nope',
+}, teacherToken)
+check(
+  '节点不存在返回 404 missing_node',
+  prereqMissing.status === 404 &&
+    (prereqMissing.data as M2Body).error?.code === 'missing_node',
+  JSON.stringify(prereqMissing.data),
+)
+
+const prereqAnonymous = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-quad/prerequisites', {
+  prerequisite_id: 'kp-ratio',
+})
+check(
+  '未登录返回 401 unauthorized 包络',
+  prereqAnonymous.status === 401 &&
+    (prereqAnonymous.data as M2Body).error?.code === 'unauthorized',
+  JSON.stringify(prereqAnonymous.data),
+)
+
+const prereqForbidden = call('POST', '/api/v1/courses/c-math/knowledge-points/kp-quad/prerequisites', {
+  prerequisite_id: 'kp-ratio',
+}, studentToken)
+check(
+  '学生写入返回 403 forbidden 包络',
+  prereqForbidden.status === 403 &&
+    (prereqForbidden.data as M2Body).error?.code === 'forbidden',
+  JSON.stringify(prereqForbidden.data),
+)
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)

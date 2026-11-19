@@ -143,7 +143,7 @@ src/
 ```powershell
 npm run lint      # eslint（vue3-essential + @typescript-eslint/recommended）
 npm run build     # vue-tsc --noEmit 严格类型检查 + vite 产物
-npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：41 项断言
+npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
 ```
 
 `tsconfig.json` 开启 `strict`、`noUnusedLocals`、`noUnusedParameters`，
@@ -159,10 +159,11 @@ npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：41 项断言
 - 同一幂等键回放首次结果（不重复计分）；
 - 推荐理由与 `template` Provider；班级矩阵 6×8；
 - 学生访问管理员接口 403、管理员看板、CSV 导出 BOM、重复加入班级 409；
+- **M2 前驱写入**：课程级新路径 201、重复边 409 `duplicate_relation`、自环/间接成环 422 `prerequisite_cycle` 且 `cycle_path` 首尾闭合、跨课 422 `cross_course`、缺节点 404 `missing_node`、未登录 401 / 学生 403 也走统一包络；
 - **序列解析回归**：空输入、`1,,0`、非 0/1、行长度不一致、中间空行全部明确拒绝，尾部换行被忽略；
 - **重放数值回归**：`[[1,0],[1,1]]` 的最终掌握度与 `next_p_correct` 与 `docs/09` 示例逐位一致。
 
-实测输出：`ALL PASS`（41/41）。
+实测输出：`ALL PASS`（49/49）。
 
 ## 9. 演示账号
 

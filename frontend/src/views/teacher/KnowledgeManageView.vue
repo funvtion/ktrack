@@ -2,9 +2,47 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { courseApi, type Course, type KnowledgeNode, type KnowledgeSearchItem } from '@/api'
+import {
+  ApiError,
+  courseApi,
+  type Course,
+  type KnowledgeNode,
+  type KnowledgeSearchItem,
+  type M2ErrorBody,
+} from '@/api'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
+
+/** 后端 M2 写接口稳定业务码 → 页面文案（backend/src/ktrack/api/prerequisites.py） */
+const M2_ERROR_TEXT: Record<string, string> = {
+  invalid_format: '请求参数格式不正确',
+  unauthorized: '登录状态已失效，请重新登录',
+  forbidden: '没有该课程的授课权限',
+  missing_node: '知识点不存在或已被删除',
+  cross_course: '不允许跨课程建立前驱关系',
+  duplicate_relation: '该前驱关系已存在',
+  prerequisite_cycle: '添加后形成循环依赖',
+}
+
+/** 从统一错误包络中取出 M2 业务错误；旧接口的 detail 字符串返回 null */
+function m2ErrorOf(err: unknown): M2ErrorBody | null {
+  if (!(err instanceof ApiError)) return null
+  const body = (err.detail as { error?: M2ErrorBody } | null)?.error
+  return body && typeof body.code === 'string' ? body : null
+}
+
+/**
+ * 批量前驱写入的重复边会带 edge_index（0 起）：
+ * 业务校验返回准确下标；DB 主键兜底冲突为 null，不能渲染成 0 或省略。
+ */
+function m2ErrorMessage(m2: M2ErrorBody): string {
+  if (m2.code === 'duplicate_relation') {
+    const index = m2.details.edge_index
+    if (index === null) return '整批原子写入冲突，无法定位到具体边'
+    if (typeof index === 'number') return `第 ${index + 1} 条前驱边已存在（下标 ${index}）`
+  }
+  return M2_ERROR_TEXT[m2.code] ?? m2.message
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -36,6 +74,8 @@ const nodeRules: FormRules = {
 const prerequisiteVisible = ref(false)
 const prerequisiteId = ref('')
 const prerequisiteSaving = ref(false)
+/** 成环时后端返回的闭合路径，已映射为知识点名称；空数组表示无错误 */
+const cyclePath = ref<string[]>([])
 
 const flatOptions = computed(() => {
   const rows: { id: string; label: string }[] = []
@@ -54,6 +94,11 @@ const currentPrerequisites = computed(() => {
   const found = allPoints.value.find((point) => point.id === selected.value?.id)
   return found?.prerequisites ?? []
 })
+
+/** cycle_path 只带节点 ID，展示时换成名称；查不到时退回 ID 便于排查 */
+function pointName(id: string): string {
+  return allPoints.value.find((point) => point.id === id)?.name ?? id
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -149,6 +194,7 @@ async function removeNode(node: KnowledgeNode): Promise<void> {
 function openPrerequisite(node: KnowledgeNode): void {
   selected.value = node
   prerequisiteId.value = ''
+  cyclePath.value = []
   prerequisiteVisible.value = true
 }
 
@@ -159,13 +205,20 @@ async function submitPrerequisite(): Promise<void> {
     return
   }
   prerequisiteSaving.value = true
+  cyclePath.value = []
   try {
-    await courseApi.addPrerequisite(selected.value.id, prerequisiteId.value)
+    await courseApi.addPrerequisite(courseId.value, selected.value.id, prerequisiteId.value)
     ElMessage.success('前驱关系已建立')
     prerequisiteVisible.value = false
     await load()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '建立失败')
+    const m2 = m2ErrorOf(err)
+    if (m2?.code === 'prerequisite_cycle' && m2.details?.cycle_path?.length) {
+      cyclePath.value = m2.details.cycle_path.map(pointName)
+      ElMessage.error(M2_ERROR_TEXT.prerequisite_cycle)
+      return
+    }
+    ElMessage.error(m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : '建立失败')
   } finally {
     prerequisiteSaving.value = false
   }
@@ -301,6 +354,15 @@ onMounted(load)
       <p class="kt-secondary dialog-hint">
         为「{{ selected?.name }}」添加一个必须先掌握的知识点。系统会检测成环并拒绝。
       </p>
+      <el-alert
+        v-if="cyclePath.length"
+        class="cycle-alert"
+        type="error"
+        :closable="false"
+        show-icon
+        title="检测到循环依赖"
+        :description="`添加后将形成环：${cyclePath.join(' → ')}。请更换前驱知识点。`"
+      />
       <el-select v-model="prerequisiteId" placeholder="选择前驱知识点" class="full" filterable>
         <el-option
           v-for="item in flatOptions.filter((option) => option.id !== selected?.id)"
@@ -421,6 +483,10 @@ onMounted(load)
   margin: 0 0 12px;
   font-size: 12.5px;
   line-height: 1.7;
+}
+
+.cycle-alert {
+  margin-bottom: 12px;
 }
 
 .full {
