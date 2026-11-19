@@ -1,22 +1,22 @@
-"""M2 prerequisite write endpoints with an isolated error envelope."""
+"""M2 prerequisite write endpoints（错误 envelope 由 api.errors 统一提供）。"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
-from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, require_roles
 from ..db import get_session
-from ..services.prerequisites import PrerequisiteError, add_prerequisite, add_prerequisites_batch
+from ..services.prerequisites import (
+    PrerequisiteError,
+    add_prerequisite,
+    add_prerequisites_batch,
+)
+from .errors import M2Route
 from .schemas import (
     M2ErrorOut,
     PrerequisiteBatchIn,
@@ -25,48 +25,6 @@ from .schemas import (
     PrerequisiteEdgeIn,
     PrerequisiteOut,
 )
-
-
-def _error(status_code: int, code: str, message: str, **details: Any) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content=jsonable_encoder({"error": {"code": code, "message": message, "details": details}}),
-    )
-
-
-class M2Route(APIRoute):
-    """Convert dependency, validation, and service failures only on M2 routes."""
-
-    def get_route_handler(self) -> Callable:
-        original = super().get_route_handler()
-
-        async def handler(request: Request) -> Response:
-            try:
-                return await original(request)
-            except PrerequisiteError as exc:
-                return _error(exc.status_code, exc.code, exc.message, **exc.details)
-            except RequestValidationError as exc:
-                return _error(
-                    422,
-                    "invalid_format",
-                    "request validation failed",
-                    errors=jsonable_encoder(exc.errors()),
-                )
-            except HTTPException as exc:
-                if exc.status_code == 401:
-                    code = "unauthorized"
-                elif exc.status_code == 403:
-                    code = "forbidden"
-                elif exc.status_code == 404:
-                    code = "missing_node"
-                elif exc.status_code == 409:
-                    code = "duplicate_relation"
-                else:
-                    code = "invalid_format"
-                return _error(exc.status_code, code, str(exc.detail))
-
-        return handler
-
 
 router = APIRouter(route_class=M2Route)
 
