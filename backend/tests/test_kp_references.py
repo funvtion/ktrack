@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from ktrack.db import Base
 from ktrack.db.models import Attempt, MasterySnapshot, Question, Recommendation
-from ktrack.db.seed import KNOWLEDGE_POINT_ROWS, STUDENT_ID, seed_database
+from ktrack.db.models import Test as Paper
+from ktrack.db.models import TestQuestion as PaperQuestion
+from ktrack.db.seed import KNOWLEDGE_POINT_ROWS, STUDENT_ID, TEACHER_ID, seed_database
 from ktrack.services.kp_references import kp_references
 
 
@@ -37,6 +39,44 @@ async def test_references_include_children_and_soft_deleted_questions() -> None:
                 "questions": 2,
             }
             assert await kp_references(session, uuid4()) == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_indirect_references_include_soft_deleted_questions_and_remain_separate() -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            await seed_database(session)
+            target = KNOWLEDGE_POINT_ROWS[1][0]
+            question = await session.scalar(
+                select(Question).where(Question.knowledge_point_id == target).limit(1)
+            )
+            assert question is not None
+            question.is_deleted = True
+            paper = Paper(id=uuid4(), title="reference", teacher_id=TEACHER_ID)
+            session.add(paper)
+            session.add(
+                PaperQuestion(test_id=paper.id, question_id=question.id, position=1, score=1)
+            )
+            for index in range(2):
+                session.add(
+                    Attempt(
+                        user_id=STUDENT_ID,
+                        question_id=question.id,
+                        idempotency_key=f"ref-{index}",
+                        answer={},
+                        is_correct=True,
+                        score=1,
+                    )
+                )
+            await session.flush()
+            refs = {row["code"]: row["count"] for row in await kp_references(session, target)}
+            assert refs == {"questions": 2, "attempts": 2, "test_questions": 1}
     finally:
         await engine.dispose()
 
