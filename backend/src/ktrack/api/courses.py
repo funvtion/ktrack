@@ -37,7 +37,7 @@ _ERRORS: dict[int | str, dict[str, Any]] = {
     responses={401: {"model": M2ErrorOut}, 403: {"model": M2ErrorOut}, 422: {"model": M2ErrorOut}},
     summary="课程列表（按角色过滤可见范围，分页）",
 )
-async def list_courses(
+async def list_courses(  # pylint: disable=too-many-positional-arguments
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     semester: str | None = Query(default=None),

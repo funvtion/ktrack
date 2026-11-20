@@ -1,7 +1,9 @@
-﻿"""知识点读取服务（M2 完整功能包，A）：树、搜索、直接前驱。
+"""知识点服务（M2 完整功能包，A）：读取（树/搜索/直接前驱）与节点写入。
 
 树只沿 ``parent_id`` 展开，同层按 ``sort_order, code, id`` 稳定排序；
 本轮不接掌握度，``mastery`` 恒为 ``null``（不伪造 0）。
+
+写入口统一先 ``lock_course``，再鉴权与校验，保证与删除保护共用同一把课程锁。
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from .errors import ServiceError
 _NODE_FIELDS = ("id", "code", "name", "parent_id", "sort_order", "description")
 
 
-def _node(values: tuple[Any, ...]) -> dict[str, Any]:
+def node_out(values: tuple[Any, ...]) -> dict[str, Any]:
     """单个节点出参；本轮不接掌握度，``mastery`` 恒为 ``null``。"""
     node_id, code, name, parent_id, sort_order, description = values
     return {
@@ -45,7 +47,7 @@ async def course_tree(
     """同课程知识点树（嵌套 ``children``，无掌握度数据时为 ``null``）。"""
     await ensure_can_read_course(session, user_id=user_id, roles=roles, course_id=course_id)
     rows = await session.execute(_node_select().where(KnowledgePoint.course_id == course_id))
-    nodes = {values[0]: _node(values) for values in rows.all()}
+    nodes = {values[0]: node_out(values) for values in rows.all()}
     roots: list[dict[str, Any]] = []
     for node in nodes.values():
         parent_id = node["parent_id"]
@@ -91,7 +93,7 @@ async def search(
     )
     items: list[dict[str, Any]] = []
     for values in rows.all():
-        node = _node(values)
+        node = node_out(values)
         node.pop("children")
         items.append(node)
     return {"items": items, "total": len(items)}

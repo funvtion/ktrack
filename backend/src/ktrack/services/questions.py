@@ -39,6 +39,20 @@ from .knowledge_graph import descendant_ids
 _PUBLISHED = QuestionStatus.PUBLISHED.value
 
 
+async def _lock_course_for_write(session: AsyncSession, *, course_id: UUID) -> None:
+    """写入口统一持课程锁，与知识点删除保护共用同一把锁；课程被并发删除返回 404。"""
+    if not await permissions_service.lock_course(session, course_id=course_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="course not found")
+
+
+async def _question_course_id(session: AsyncSession, *, question_id: UUID) -> UUID:
+    """先取课程再持锁，拿到锁后重新读取题目，避免锁外快照。"""
+    course_id = await session.scalar(select(Question.course_id).where(Question.id == question_id))
+    if course_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="question not found")
+    return course_id
+
+
 def _question_out(q: Question, *, include_answer: bool = True) -> dict:
     out = {
         "id": q.id,
@@ -237,6 +251,7 @@ async def create_question(
     created_by: UUID,
 ) -> dict:
     # flush() 就可能在并发下触发唯一键冲突，必须与 commit 同处一个异常范围
+    await _lock_course_for_write(session, course_id=course_id)
     try:
         q = await _insert_question(
             session,
@@ -277,6 +292,9 @@ async def update_question(
     correct_answer: dict,
     difficulty: int,
 ) -> dict:
+    await _lock_course_for_write(
+        session, course_id=await _question_course_id(session, question_id=question_id)
+    )
     q = await _get_question(session, question_id)
     await _ensure_kp_in_course(session, q.course_id, knowledge_point_id)
     validate_answer(question_type, options, correct_answer)
@@ -309,6 +327,9 @@ async def set_question_status(session: AsyncSession, *, question_id: UUID, statu
     - draft/published → retired（停用）
     retired 不可再发布（保持终态）。
     """
+    await _lock_course_for_write(
+        session, course_id=await _question_course_id(session, question_id=question_id)
+    )
     q = await _get_question(session, question_id)
     if status_ == QuestionStatus.PUBLISHED.value:
         if q.status != QuestionStatus.DRAFT.value:
@@ -376,6 +397,9 @@ async def list_questions(
 
 async def delete_question(session: AsyncSession, *, question_id: UUID) -> None:
     """软删：is_deleted=true + status=retired；被试卷或作答引用返回 409（REQ-M3-006，评审 P2-12）。"""
+    await _lock_course_for_write(
+        session, course_id=await _question_course_id(session, question_id=question_id)
+    )
     q = await _get_question(session, question_id)
     ref = await session.scalar(
         select(TestQuestion.id).where(TestQuestion.question_id == question_id).limit(1)
@@ -440,6 +464,12 @@ async def generate_test(
     rng: random.Random | None = None,
 ) -> dict:
     """按知识点子树 + 难度配额抽已发布题目；无解返回空卷，不部分成功。"""
+    course_id = await session.scalar(
+        select(KnowledgePoint.course_id).where(KnowledgePoint.id == knowledge_point_id)
+    )
+    if course_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="kp not found")
+    await _lock_course_for_write(session, course_id=course_id)
     root = await _require_kp(session, knowledge_point_id)
     if not is_admin:
         await permissions_service.ensure_course_teacher(
@@ -513,6 +543,13 @@ async def create_test(
     """保存试卷：记录题序与每题分值（总分按题数均摊，余数加给前几题）。"""
     if len(set(question_ids)) != len(question_ids):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="题目重复")
+    course_ids = set(
+        await session.scalars(select(Question.course_id).where(Question.id.in_(question_ids)))
+    )
+    if len(course_ids) > 1:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="题目跨课程")
+    if course_ids:
+        await _lock_course_for_write(session, course_id=next(iter(course_ids)))
     questions: list[Question] = []
     for qid in question_ids:
         q = await session.get(Question, qid)
@@ -626,7 +663,9 @@ async def import_questions_csv(
     """逐行导入：知识点按 (course_id, code) 映射；非法行记录行级错误不中断。
 
     每行在独立 savepoint 内写入：坏行回滚不影响前后合法行（评审 P2-8/P2-9）。
+    导入前先持课程锁，整批与课程删除/知识点删除互斥。
     """
+    await _lock_course_for_write(session, course_id=course_id)
     try:
         text = content.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))

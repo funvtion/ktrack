@@ -413,4 +413,20 @@ class KnowledgePointPrerequisitesOut(BaseModel):
     items: list[PrerequisiteRefOut]
 
 
+class KnowledgePointCreateIn(BaseModel):
+    course_id: UUID
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    sort_order: int = 0
+    parent_id: UUID | None = None
+
+
+class KnowledgePointUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = None
+    sort_order: int | None = None
+    parent_id: UUID | None = None
+
+
 KnowledgePointNodeOut.model_rebuild()

@@ -70,14 +70,19 @@ async def ensure_can_read_course(
     raise ServiceError(403, "forbidden", "course not found or access denied")
 
 
+async def is_course_owner(session: AsyncSession, *, user_id: UUID, course_id: UUID) -> bool:
+    """课程是否归该用户所有；课程不存在也为 False。"""
+    owner = await session.scalar(select(Course.owner_id).where(Course.id == course_id))
+    return owner is not None and owner == user_id
+
+
 async def ensure_can_manage_course(
     session: AsyncSession, *, user_id: UUID, roles: Sequence[str], course_id: UUID
 ) -> None:
     """课程修改/删除授权：负责人或管理员；授课教师不自动获得。"""
     if "admin" in roles:
         return
-    owner = await session.scalar(select(Course.owner_id).where(Course.id == course_id))
-    if owner is not None and owner == user_id:
+    if await is_course_owner(session, user_id=user_id, course_id=course_id):
         return
     raise ServiceError(403, "forbidden", "course not found or access denied")
 
