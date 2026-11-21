@@ -75,8 +75,8 @@ CSV 导入行级报错都是真实实现的，所以界面交互经得起现场�
 | 认证 | `authApi.login/register/me/logout` | `POST /auth/login`、`/auth/register`、`/auth/logout`、`GET /users/me` |
 | 用户 | `adminApi.users/setRole` | `GET /users`、`PUT /users/{id}/role` |
 | 班级 | `classApi.*` | `GET/POST /classes`、`POST /classes/join`、`GET/DELETE /classes/{id}/members`、`/classes/{id}/invite-codes`、`DELETE /invite-codes/{code}` |
-| 课程 | `courseApi.*` | `GET/POST /courses`、`GET/PUT /courses/{id}` |
-| 知识点 | `courseApi.tree/createPoint/updatePoint/deletePoint/addPrerequisite/search` | `GET /courses/{id}/knowledge-points/tree`、`POST /courses/{id}/knowledge-points`、`PUT/DELETE /knowledge-points/{id}`、`POST /courses/{course_id}/knowledge-points/{knowledge_point_id}/prerequisites`、`GET /knowledge-points?search=` |
+| 课程 | `courseApi.list/detail/create/update/remove` | `GET/POST /courses`、`GET/PUT/DELETE /courses/{id}`（`page_size`、`semester`、`q`） |
+| 知识点 | `courseApi.tree/search/prerequisites/createPoint/updatePoint/deletePoint/addPrerequisite` | `GET /courses/{id}/knowledge-points`、`GET /knowledge-points/search`、`GET /knowledge-points/{id}/prerequisites`、`POST /knowledge-points`、`PUT/DELETE /knowledge-points/{id}`、`POST /courses/{course_id}/knowledge-points/{knowledge_point_id}/prerequisites` |
 | 题库 | `questionApi.*` | `GET/POST /questions`、`GET/PUT/DELETE /questions/{id}`、`GET /questions/stats`、`POST /questions/import` |
 | 组卷 | `questionApi.generate/savePaper/papers/paper/publish` | `POST /tests/generate`、`POST /tests`、`GET /tests`、`GET /tests/{id}`、`POST /tests/{id}/publish` |
 | 作答 | `attemptApi.submit/result/history` | `POST /attempts`、`GET /attempts/{id}`、`GET /students/{id}/attempts` |
@@ -143,7 +143,7 @@ src/
 ```powershell
 npm run lint      # eslint（vue3-essential + @typescript-eslint/recommended）
 npm run build     # vue-tsc --noEmit 严格类型检查 + vite 产物
-npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
+npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：68 项断言
 ```
 
 `tsconfig.json` 开启 `strict`、`noUnusedLocals`、`noUnusedParameters`，
@@ -152,7 +152,7 @@ npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
 `test:mock` 用 esbuild 把 `scripts/smoke-mock.ts` 打包后直接调用内存路由表，覆盖：
 
 - 登录成功 / 错误口令 401 / 无令牌 401；
-- 知识点树（3 个根节点、学生视角带掌握度）；
+- **课程与知识点**：课程列表分页/`q`/角色可见范围、详情统计口径、树 `{course_id,nodes}` 与 `mastery=null`、搜索 `course_id` 必填与 `limit`、直接前驱 `{id,code,name}`、节点增改删、`kp_code_exists`/`invalid_parent`/`tree_cycle`、课程与知识点删除保护 409；
 - 题库筛选（本课程 17 题）；
 - 组卷无解返回 409 并说明缺口、正常组卷题量与总分；
 - 提交作答判分（1 对 1 错得 10 分）、掌握度变化、错题自动生成；
@@ -163,7 +163,7 @@ npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
 - **序列解析回归**：空输入、`1,,0`、非 0/1、行长度不一致、中间空行全部明确拒绝，尾部换行被忽略；
 - **重放数值回归**：`[[1,0],[1,1]]` 的最终掌握度与 `next_p_correct` 与 `docs/09` 示例逐位一致。
 
-实测输出：`ALL PASS`（49/49）。
+实测输出：`ALL PASS`（68/68）。
 
 ## 9. 演示账号
 

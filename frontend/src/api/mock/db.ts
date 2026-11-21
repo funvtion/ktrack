@@ -115,7 +115,11 @@ export const users: MockUser[] = [
   },
 ]
 
-export const courses: Course[] = [
+export interface MockCourse extends Course {
+  created_at: string
+}
+
+export const courses: MockCourse[] = [
   {
     id: 'c-math',
     code: 'MATH-DEMO',
@@ -123,9 +127,6 @@ export const courses: Course[] = [
     semester: '2026-fall',
     owner_id: 'u-teacher',
     owner_name: '演示教师',
-    knowledge_count: 8,
-    question_count: 17,
-    class_count: 2,
     created_at: daysAgo(39),
   },
   {
@@ -135,9 +136,6 @@ export const courses: Course[] = [
     semester: '2026-fall',
     owner_id: 'u-teacher',
     owner_name: '演示教师',
-    knowledge_count: 3,
-    question_count: 4,
-    class_count: 1,
     created_at: daysAgo(20),
   },
 ]
@@ -447,7 +445,7 @@ export function questionById(id: string): Question | undefined {
   return questions.find((question) => question.id === id)
 }
 
-export function courseById(id: string): Course | undefined {
+export function courseById(id: string): MockCourse | undefined {
   return courses.find((course) => course.id === id)
 }
 

@@ -33,7 +33,7 @@ async function loadClasses(): Promise<void> {
   try {
     const [classList, coursePage] = await Promise.all([
       classApi.list(),
-      courseApi.list({ page: 1, size: 50 }),
+      courseApi.list({ page: 1, page_size: 50 }),
     ])
     classes.value = classList
     courses.value = coursePage.items

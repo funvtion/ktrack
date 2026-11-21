@@ -1,46 +1,53 @@
-﻿import { del, get, post, put } from './http'
+import { del, get, post, put } from './http'
 import type {
   Course,
-  KnowledgeNode,
+  CourseCreatePayload,
+  CourseDetail,
+  CourseUpdatePayload,
   KnowledgePoint,
-  KnowledgeSearchItem,
+  KnowledgePointCreatePayload,
+  KnowledgePointPrerequisites,
+  KnowledgePointUpdatePayload,
+  KnowledgeSearchResult,
+  KnowledgeTree,
   Page,
   PrerequisiteRelation,
 } from './types'
 
 export interface CourseQuery {
   page?: number
-  size?: number
   page_size?: number
-  keyword?: string
+  semester?: string
+  q?: string
 }
 
-export interface KnowledgePointPayload {
-  code: string
-  name: string
-  description?: string
-  parent_id?: string | null
-  sort_order?: number
+export interface KnowledgeSearchQuery {
+  course_id: string
+  q?: string
+  limit?: number
 }
 
 export const courseApi = {
   list: (query: CourseQuery = {}) => get<Page<Course>>('/courses', { ...query }),
-  detail: (id: string) => get<Course>(`/courses/${id}`),
-  create: (payload: { code: string; name: string; semester: string }) =>
-    post<Course>('/courses', payload),
-  update: (id: string, payload: Partial<Course>) => put<Course>(`/courses/${id}`, payload),
+  detail: (id: string) => get<CourseDetail>(`/courses/${id}`),
+  create: (payload: CourseCreatePayload) => post<Course>('/courses', payload),
+  update: (id: string, payload: CourseUpdatePayload) =>
+    put<Course>(`/courses/${id}`, payload),
+  remove: (id: string) => del<void>(`/courses/${id}`),
 
-  tree: (courseId: string) => get<KnowledgeNode[]>(`/courses/${courseId}/knowledge-points/tree`),
-  createPoint: (courseId: string, payload: KnowledgePointPayload) =>
-    post<KnowledgePoint>(`/courses/${courseId}/knowledge-points`, payload),
-  updatePoint: (id: string, payload: Partial<KnowledgePointPayload>) =>
+  tree: (courseId: string) => get<KnowledgeTree>(`/courses/${courseId}/knowledge-points`),
+  search: (query: KnowledgeSearchQuery) =>
+    get<KnowledgeSearchResult>('/knowledge-points/search', { ...query }),
+  prerequisites: (knowledgePointId: string) =>
+    get<KnowledgePointPrerequisites>(`/knowledge-points/${knowledgePointId}/prerequisites`),
+  createPoint: (payload: KnowledgePointCreatePayload) =>
+    post<KnowledgePoint>('/knowledge-points', payload),
+  updatePoint: (id: string, payload: KnowledgePointUpdatePayload) =>
     put<KnowledgePoint>(`/knowledge-points/${id}`, payload),
-  deletePoint: (id: string) => del<{ ok: boolean }>(`/knowledge-points/${id}`),
+  deletePoint: (id: string) => del<void>(`/knowledge-points/${id}`),
   addPrerequisite: (courseId: string, knowledgePointId: string, prerequisiteId: string) =>
     post<PrerequisiteRelation>(
       `/courses/${courseId}/knowledge-points/${knowledgePointId}/prerequisites`,
       { prerequisite_id: prerequisiteId },
     ),
-  search: (search: string) =>
-    get<KnowledgeSearchItem[]>('/knowledge-points', { search }),
 }

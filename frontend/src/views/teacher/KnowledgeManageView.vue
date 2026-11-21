@@ -3,46 +3,14 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
-  ApiError,
   courseApi,
-  type Course,
+  type CourseDetail,
   type KnowledgeNode,
-  type KnowledgeSearchItem,
-  type M2ErrorBody,
+  type PrerequisiteRef,
 } from '@/api'
+import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
-
-/** 后端 M2 写接口稳定业务码 → 页面文案（backend/src/ktrack/api/prerequisites.py） */
-const M2_ERROR_TEXT: Record<string, string> = {
-  invalid_format: '请求参数格式不正确',
-  unauthorized: '登录状态已失效，请重新登录',
-  forbidden: '没有该课程的授课权限',
-  missing_node: '知识点不存在或已被删除',
-  cross_course: '不允许跨课程建立前驱关系',
-  duplicate_relation: '该前驱关系已存在',
-  prerequisite_cycle: '添加后形成循环依赖',
-}
-
-/** 从统一错误包络中取出 M2 业务错误；旧接口的 detail 字符串返回 null */
-function m2ErrorOf(err: unknown): M2ErrorBody | null {
-  if (!(err instanceof ApiError)) return null
-  const body = (err.detail as { error?: M2ErrorBody } | null)?.error
-  return body && typeof body.code === 'string' ? body : null
-}
-
-/**
- * 批量前驱写入的重复边会带 edge_index（0 起）：
- * 业务校验返回准确下标；DB 主键兜底冲突为 null，不能渲染成 0 或省略。
- */
-function m2ErrorMessage(m2: M2ErrorBody): string {
-  if (m2.code === 'duplicate_relation') {
-    const index = m2.details.edge_index
-    if (index === null) return '整批原子写入冲突，无法定位到具体边'
-    if (typeof index === 'number') return `第 ${index + 1} 条前驱边已存在（下标 ${index}）`
-  }
-  return M2_ERROR_TEXT[m2.code] ?? m2.message
-}
 
 const route = useRoute()
 const router = useRouter()
@@ -50,10 +18,12 @@ const courseId = computed(() => String(route.params.courseId))
 
 const loading = ref(true)
 const error = ref('')
-const course = ref<Course | null>(null)
+const course = ref<CourseDetail | null>(null)
 const tree = ref<KnowledgeNode[]>([])
-const allPoints = ref<KnowledgeSearchItem[]>([])
 const selected = ref<KnowledgeNode | null>(null)
+
+const prerequisites = ref<PrerequisiteRef[]>([])
+const prerequisiteLoading = ref(false)
 
 const nodeVisible = ref(false)
 const nodeRef = ref<FormInstance>()
@@ -77,47 +47,114 @@ const prerequisiteSaving = ref(false)
 /** 成环时后端返回的闭合路径，已映射为知识点名称；空数组表示无错误 */
 const cyclePath = ref<string[]>([])
 
-const flatOptions = computed(() => {
-  const rows: { id: string; label: string }[] = []
-  const walk = (nodes: KnowledgeNode[], depth: number): void => {
+interface FlatOption {
+  id: string
+  label: string
+}
+
+function walkTree(nodes: KnowledgeNode[], depth: number, rows: FlatOption[] = []): FlatOption[] {
+  nodes.forEach((node) => {
+    rows.push({ id: node.id, label: `${'　'.repeat(depth)}${node.name}` })
+    walkTree(node.children, depth + 1, rows)
+  })
+  return rows
+}
+
+const flatOptions = computed(() => walkTree(tree.value, 0))
+
+const nameById = computed(() => {
+  const map = new Map<string, string>()
+  const walk = (nodes: KnowledgeNode[]): void => {
     nodes.forEach((node) => {
-      rows.push({ id: node.id, label: `${'　'.repeat(depth)}${node.name}` })
-      walk(node.children, depth + 1)
+      map.set(node.id, node.name)
+      walk(node.children)
     })
   }
-  walk(tree.value, 0)
-  return rows
+  walk(tree.value)
+  return map
 })
 
-const currentPrerequisites = computed(() => {
-  if (!selected.value) return []
-  const found = allPoints.value.find((point) => point.id === selected.value?.id)
-  return found?.prerequisites ?? []
+function findNode(nodes: KnowledgeNode[], id: string): KnowledgeNode | null {
+  for (const node of nodes) {
+    if (node.id === id) return node
+    const found = findNode(node.children, id)
+    if (found) return found
+  }
+  return null
+}
+
+function descendantIds(node: KnowledgeNode): Set<string> {
+  const ids = new Set<string>()
+  const walk = (item: KnowledgeNode): void => {
+    item.children.forEach((child) => {
+      ids.add(child.id)
+      walk(child)
+    })
+  }
+  walk(node)
+  return ids
+}
+
+/** 编辑时不能把节点挂到自身或自身后代；后端仍会二次校验 */
+const parentOptions = computed(() => {
+  if (!editingId.value) return flatOptions.value
+  const current = findNode(tree.value, editingId.value)
+  if (!current) return flatOptions.value
+  const excluded = descendantIds(current)
+  excluded.add(current.id)
+  return flatOptions.value.filter((option) => !excluded.has(option.id))
 })
 
-/** cycle_path 只带节点 ID，展示时换成名称；查不到时退回 ID 便于排查 */
 function pointName(id: string): string {
-  return allPoints.value.find((point) => point.id === id)?.name ?? id
+  return nameById.value.get(id) ?? id
+}
+
+function showError(err: unknown, fallback: string): void {
+  const m2 = m2ErrorOf(err)
+  ElMessage.error(m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : fallback)
+}
+
+async function loadPrerequisites(id: string): Promise<void> {
+  prerequisiteLoading.value = true
+  try {
+    const data = await courseApi.prerequisites(id)
+    if (selected.value?.id === id) prerequisites.value = data.items
+  } catch (err) {
+    if (selected.value?.id === id) prerequisites.value = []
+    showError(err, '前驱知识点加载失败')
+  } finally {
+    prerequisiteLoading.value = false
+  }
+}
+
+function selectNode(node: KnowledgeNode | null): void {
+  selected.value = node
+  prerequisites.value = []
+  if (node) void loadPrerequisites(node.id)
 }
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const [detail, treeData, points] = await Promise.all([
+    const [detail, treeData] = await Promise.all([
       courseApi.detail(courseId.value),
       courseApi.tree(courseId.value),
-      courseApi.search(''),
     ])
     course.value = detail
-    tree.value = treeData
-    allPoints.value = points
-    if (!selected.value) selected.value = treeData[0] ?? null
+    tree.value = treeData.nodes
+    const keep = selected.value ? findNode(treeData.nodes, selected.value.id) : null
+    selectNode(keep ?? treeData.nodes[0] ?? null)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '知识点加载失败'
   } finally {
     loading.value = false
   }
+}
+
+function nextSortOrder(parentId: string | null): number {
+  const siblings = parentId ? (findNode(tree.value, parentId)?.children ?? []) : tree.value
+  return siblings.reduce((max, node) => Math.max(max, node.sort_order), 0) + 10
 }
 
 function openCreate(parent?: KnowledgeNode): void {
@@ -126,7 +163,7 @@ function openCreate(parent?: KnowledgeNode): void {
   nodeForm.name = ''
   nodeForm.description = ''
   nodeForm.parent_id = parent?.id ?? ''
-  nodeForm.sort_order = 0
+  nodeForm.sort_order = nextSortOrder(parent?.id ?? null)
   nodeVisible.value = true
 }
 
@@ -144,28 +181,31 @@ async function submitNode(): Promise<void> {
   const valid = await nodeRef.value?.validate().catch(() => false)
   if (!valid) return
   saving.value = true
+  const parentId = nodeForm.parent_id || null
   try {
     if (editingId.value) {
       await courseApi.updatePoint(editingId.value, {
-        name: nodeForm.name,
+        name: nodeForm.name.trim(),
         description: nodeForm.description,
         sort_order: nodeForm.sort_order,
+        parent_id: parentId,
       })
       ElMessage.success('知识点已更新')
     } else {
-      await courseApi.createPoint(courseId.value, {
-        code: nodeForm.code,
-        name: nodeForm.name,
+      await courseApi.createPoint({
+        course_id: courseId.value,
+        code: nodeForm.code.trim(),
+        name: nodeForm.name.trim(),
         description: nodeForm.description,
-        parent_id: nodeForm.parent_id || null,
         sort_order: nodeForm.sort_order,
+        parent_id: parentId,
       })
       ElMessage.success('知识点已创建')
     }
     nodeVisible.value = false
     await load()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '保存失败')
+    showError(err, '保存失败')
   } finally {
     saving.value = false
   }
@@ -174,7 +214,7 @@ async function submitNode(): Promise<void> {
 async function removeNode(node: KnowledgeNode): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `删除「${node.name}」前会检查是否被题目或子节点引用；被引用时删除会被拒绝。确认继续？`,
+      `删除「${node.name}」前会检查子节点、题目（含软删）、学习历史与推荐引用；被引用时删除会被拒绝，且不会级联清理。确认继续？`,
       '删除知识点',
       { type: 'warning', confirmButtonText: '删除' },
     )
@@ -187,7 +227,7 @@ async function removeNode(node: KnowledgeNode): Promise<void> {
     if (selected.value?.id === node.id) selected.value = null
     await load()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败')
+    showError(err, '删除失败')
   }
 }
 
@@ -196,6 +236,7 @@ function openPrerequisite(node: KnowledgeNode): void {
   prerequisiteId.value = ''
   cyclePath.value = []
   prerequisiteVisible.value = true
+  void loadPrerequisites(node.id)
 }
 
 async function submitPrerequisite(): Promise<void> {
@@ -210,22 +251,22 @@ async function submitPrerequisite(): Promise<void> {
     await courseApi.addPrerequisite(courseId.value, selected.value.id, prerequisiteId.value)
     ElMessage.success('前驱关系已建立')
     prerequisiteVisible.value = false
-    await load()
+    await loadPrerequisites(selected.value.id)
   } catch (err) {
     const m2 = m2ErrorOf(err)
-    if (m2?.code === 'prerequisite_cycle' && m2.details?.cycle_path?.length) {
+    if (m2?.code === 'prerequisite_cycle' && m2.details.cycle_path?.length) {
       cyclePath.value = m2.details.cycle_path.map(pointName)
-      ElMessage.error(M2_ERROR_TEXT.prerequisite_cycle)
+      ElMessage.error('添加后形成循环依赖')
       return
     }
-    ElMessage.error(m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : '建立失败')
+    showError(err, '建立失败')
   } finally {
     prerequisiteSaving.value = false
   }
 }
 
 function onSelect(node: unknown): void {
-  selected.value = node as KnowledgeNode
+  selectNode(node as KnowledgeNode)
 }
 
 onMounted(load)
@@ -235,7 +276,7 @@ onMounted(load)
   <div class="kt-page">
     <PageHeader
       title="知识点维护"
-      :subtitle="course ? `${course.name}（${course.code}）· 共 ${course.knowledge_count} 个知识点` : '维护知识点树与前驱关系'"
+      :subtitle="course ? `${course.name}（${course.code}）· 共 ${course.knowledge_point_count} 个知识点` : '维护知识点树与前驱关系'"
       back
     >
       <template #actions>
@@ -257,6 +298,7 @@ onMounted(load)
             node-key="id"
             default-expand-all
             :expand-on-click-node="false"
+            :current-node-key="selected?.id"
             highlight-current
             @node-click="onSelect"
           >
@@ -289,11 +331,13 @@ onMounted(load)
             </el-descriptions>
 
             <div class="node-block">
-              <div class="node-block__title">前驱知识点</div>
-              <el-empty v-if="!currentPrerequisites.length" description="没有设置前驱" :image-size="50" />
+              <div class="node-block__title">直接前驱知识点</div>
+              <el-skeleton v-if="prerequisiteLoading" :rows="1" animated />
+              <el-empty v-else-if="!prerequisites.length" description="没有设置前驱" :image-size="50" />
               <div v-else class="prereq-list">
-                <el-tag v-for="item in currentPrerequisites" :key="item.id" size="small" effect="plain">
+                <el-tag v-for="item in prerequisites" :key="item.id" size="small" effect="plain">
                   {{ item.name }}
+                  <span class="prereq-code kt-mono">{{ item.code }}</span>
                 </el-tag>
               </div>
               <el-button size="small" class="node-block__add" @click="openPrerequisite(selected)">
@@ -314,10 +358,11 @@ onMounted(load)
           <div class="kt-card kt-card--pad">
             <div class="kt-section-title">维护规则</div>
             <ul class="rules">
-              <li>知识点编码在课程内唯一。</li>
+              <li>知识点编码在课程内唯一，创建后不可修改。</li>
+              <li>父节点必须同课程，移动后不得形成树环。</li>
               <li>前驱关系不允许跨课程、不允许自环、不允许成环。</li>
-              <li>删除前会检查题目引用与子节点，被引用时拒绝并给出清单。</li>
-              <li>含学生掌握度的显示只在学生视角出现，教师视角不显示。</li>
+              <li>删除前检查子节点、题目（含软删）、学习历史与推荐引用，被引用时拒绝并列出类型与数量。</li>
+              <li>本轮接口不接掌握度，mastery 为 null 表示暂无数据。</li>
             </ul>
           </div>
         </aside>
@@ -327,9 +372,10 @@ onMounted(load)
     <el-dialog v-model="nodeVisible" :title="editingId ? '编辑知识点' : '新增知识点'" width="480px">
       <el-form ref="nodeRef" :model="nodeForm" :rules="nodeRules" label-width="90px">
         <el-form-item label="父知识点">
-          <el-select v-model="nodeForm.parent_id" placeholder="作为根节点" clearable class="full" :disabled="Boolean(editingId)">
-            <el-option v-for="item in flatOptions" :key="item.id" :label="item.label" :value="item.id" />
+          <el-select v-model="nodeForm.parent_id" placeholder="作为根节点" clearable class="full" filterable>
+            <el-option v-for="item in parentOptions" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
+          <p v-if="editingId" class="field-hint kt-muted">移动父节点会校验同课与树环；选择根节点即移出当前层级。</p>
         </el-form-item>
         <el-form-item label="编码" prop="code">
           <el-input v-model="nodeForm.code" placeholder="LINEAR" :disabled="Boolean(editingId)" />
@@ -459,6 +505,12 @@ onMounted(load)
   gap: 6px;
 }
 
+.prereq-code {
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.7;
+}
+
 .node-block__add {
   margin-top: 10px;
   width: 100%;
@@ -487,6 +539,12 @@ onMounted(load)
 
 .cycle-alert {
   margin-bottom: 12px;
+}
+
+.field-hint {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .full {

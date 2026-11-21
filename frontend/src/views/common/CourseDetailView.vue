@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { courseApi, questionApi, type Course, type KnowledgeNode, type TestPaper } from '@/api'
+import { courseApi, questionApi, type CourseDetail, type KnowledgeNode, type TestPaper } from '@/api'
 import { useSessionStore } from '@/stores/session'
 import { formatDate, percent } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
@@ -13,10 +13,12 @@ const router = useRouter()
 const session = useSessionStore()
 
 const courseId = computed(() => String(route.params.id))
-const course = ref<Course | null>(null)
+const course = ref<CourseDetail | null>(null)
 const tree = ref<KnowledgeNode[]>([])
 const papers = ref<TestPaper[]>([])
 const selected = ref<KnowledgeNode | null>(null)
+const papersUnavailable = ref(false)
+const papersLoading = ref(false)
 
 const loading = ref(true)
 const error = ref('')
@@ -29,24 +31,37 @@ function onSelect(node: unknown): void {
   selected.value = node as KnowledgeNode
 }
 
+async function loadPapers(): Promise<void> {
+  papersLoading.value = true
+  papersUnavailable.value = false
+  try {
+    papers.value = await questionApi.papers(courseId.value)
+  } catch {
+    // GET /tests 本轮未交付：试卷区独立降级，不影响课程与知识点加载
+    papers.value = []
+    papersUnavailable.value = true
+  } finally {
+    papersLoading.value = false
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const [detail, treeData, paperList] = await Promise.all([
+    const [detail, treeData] = await Promise.all([
       courseApi.detail(courseId.value),
       courseApi.tree(courseId.value),
-      questionApi.papers(courseId.value),
     ])
     course.value = detail
-    tree.value = treeData
-    papers.value = paperList
-    selected.value = treeData[0] ?? null
+    tree.value = treeData.nodes
+    selected.value = treeData.nodes[0] ?? null
   } catch (err) {
     error.value = err instanceof Error ? err.message : '课程加载失败'
   } finally {
     loading.value = false
   }
+  void loadPapers()
 }
 
 function startPractice(paperId: string): void {
@@ -121,7 +136,7 @@ onMounted(load)
           <div class="kt-card kt-card--pad">
             <div class="kt-section-title">课程概况</div>
             <div class="overview">
-              <div><span>知识点</span><strong>{{ course?.knowledge_count ?? 0 }}</strong></div>
+              <div><span>知识点</span><strong>{{ course?.knowledge_point_count ?? 0 }}</strong></div>
               <div><span>题目</span><strong>{{ course?.question_count ?? 0 }}</strong></div>
               <div><span>班级</span><strong>{{ course?.class_count ?? 0 }}</strong></div>
             </div>
@@ -130,7 +145,16 @@ onMounted(load)
 
           <div class="kt-card kt-card--pad">
             <div class="kt-section-title">练习试卷</div>
-            <el-empty v-if="!publishedPapers.length" description="暂无已发布试卷" :image-size="70" />
+            <el-alert
+              v-if="papersUnavailable"
+              type="info"
+              :closable="false"
+              show-icon
+              title="试卷列表接口本轮未接入"
+              description="课程与知识点管理不受影响；试卷能力随发布版本/M4 单独交付。"
+            />
+            <el-skeleton v-else-if="papersLoading" :rows="3" animated />
+            <el-empty v-else-if="!publishedPapers.length" description="暂无已发布试卷" :image-size="70" />
             <div v-else class="paper-list">
               <div v-for="paper in publishedPapers" :key="paper.id" class="paper-item">
                 <div class="paper-item__main">
@@ -143,7 +167,7 @@ onMounted(load)
                 <el-tag v-else size="small" type="success">已发布</el-tag>
               </div>
             </div>
-            <p v-if="isStudent" class="kt-muted paper-hint">
+            <p v-if="isStudent && !papersUnavailable" class="kt-muted paper-hint">
               提交后立即判分，并按知识点更新掌握度、生成错题。
             </p>
           </div>

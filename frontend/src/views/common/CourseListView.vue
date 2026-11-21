@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { classApi, courseApi, type Course } from '@/api'
 import { useSessionStore } from '@/stores/session'
-import { formatDate } from '@/utils/format'
+import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -15,12 +15,16 @@ const loading = ref(true)
 const error = ref('')
 const keyword = ref('')
 const page = ref(1)
-const size = ref(6)
+const pageSize = ref(6)
 const total = ref(0)
 const courses = ref<Course[]>([])
 
 const canManage = computed(() => session.hasRole('teacher', 'admin'))
 const isStudent = computed(() => session.hasRole('student'))
+
+function canEditCourse(course: Course): boolean {
+  return session.hasRole('admin') || session.user?.id === course.owner_id
+}
 
 const createVisible = ref(false)
 const createRef = ref<FormInstance>()
@@ -32,15 +36,35 @@ const createRules: FormRules = {
   semester: [{ required: true, message: '请输入学期', trigger: 'blur' }],
 }
 
+const editVisible = ref(false)
+const editRef = ref<FormInstance>()
+const editingId = ref('')
+const editingCode = ref('')
+const savingEdit = ref(false)
+const editForm = reactive({ name: '', semester: '' })
+const editRules: FormRules = {
+  name: [{ required: true, message: '请输入课程名称', trigger: 'blur' }],
+  semester: [{ required: true, message: '请输入学期', trigger: 'blur' }],
+}
+
 const joinVisible = ref(false)
 const joinCode = ref('')
 const joining = ref(false)
+
+function showError(err: unknown, fallback: string): void {
+  const m2 = m2ErrorOf(err)
+  ElMessage.error(m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : fallback)
+}
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await courseApi.list({ page: page.value, size: size.value, keyword: keyword.value })
+    const result = await courseApi.list({
+      page: page.value,
+      page_size: pageSize.value,
+      q: keyword.value.trim() || undefined,
+    })
     courses.value = result.items
     total.value = result.total
   } catch (err) {
@@ -67,9 +91,53 @@ async function submitCreate(): Promise<void> {
     createForm.name = ''
     await load()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '创建失败')
+    showError(err, '创建失败')
   } finally {
     creating.value = false
+  }
+}
+
+function openEdit(course: Course): void {
+  editingId.value = course.id
+  editingCode.value = course.code
+  editForm.name = course.name
+  editForm.semester = course.semester
+  editVisible.value = true
+}
+
+async function submitEdit(): Promise<void> {
+  const valid = await editRef.value?.validate().catch(() => false)
+  if (!valid) return
+  savingEdit.value = true
+  try {
+    await courseApi.update(editingId.value, { ...editForm })
+    ElMessage.success('课程已更新')
+    editVisible.value = false
+    await load()
+  } catch (err) {
+    showError(err, '更新失败')
+  } finally {
+    savingEdit.value = false
+  }
+}
+
+async function removeCourse(course: Course): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${course.name}」前会检查班级、知识点、题目与试卷引用；存在引用时会被拒绝，不会级联清空。确认继续？`,
+      '删除课程',
+      { type: 'warning', confirmButtonText: '删除' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await courseApi.remove(course.id)
+    ElMessage.success('课程已删除')
+    if (courses.value.length === 1 && page.value > 1) page.value -= 1
+    await load()
+  } catch (err) {
+    showError(err, '删除失败')
   }
 }
 
@@ -85,6 +153,7 @@ async function submitJoin(): Promise<void> {
     joinVisible.value = false
     joinCode.value = ''
     await session.fetchMe()
+    await load()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加入失败')
   } finally {
@@ -97,7 +166,7 @@ onMounted(load)
 
 <template>
   <div class="kt-page">
-    <PageHeader title="课程与知识点" subtitle="课程是知识点、题库与班级的容器。学生只能看到自己所在班级的课程，教师可维护自己创建的课程。">
+    <PageHeader title="课程与知识点" subtitle="课程是知识点、题库与班级的容器。学生只能看到自己所在班级的课程，教师可维护自己负责或授课的课程。">
       <template #actions>
         <el-button v-if="isStudent" @click="joinVisible = true">
           <el-icon><Plus /></el-icon>凭邀请码加入班级
@@ -131,16 +200,10 @@ onMounted(load)
             <el-tag size="small" effect="plain">{{ course.semester }}</el-tag>
           </div>
           <h3 class="course-card__name">{{ course.name }}</h3>
-          <p class="course-card__owner">授课教师：{{ course.owner_name }}</p>
-
-          <div class="course-card__stats">
-            <div><strong>{{ course.knowledge_count }}</strong><span>知识点</span></div>
-            <div><strong>{{ course.question_count }}</strong><span>题目</span></div>
-            <div><strong>{{ course.class_count }}</strong><span>班级</span></div>
-          </div>
+          <p class="course-card__owner">负责人：{{ course.owner_name }}</p>
+          <p class="course-card__hint kt-muted">知识点、题目与班级统计在课程详情中查看。</p>
 
           <div class="course-card__foot">
-            <span class="kt-muted">{{ formatDate(course.created_at) }} 创建</span>
             <div class="course-card__actions">
               <el-button
                 v-if="canManage"
@@ -150,19 +213,23 @@ onMounted(load)
               >
                 维护知识点
               </el-button>
-              <el-button type="primary" link @click="router.push(`/courses/${course.id}`)">
-                进入课程
+              <el-button v-if="canEditCourse(course)" text @click="openEdit(course)">编辑</el-button>
+              <el-button v-if="canEditCourse(course)" text type="danger" @click="removeCourse(course)">
+                删除
               </el-button>
             </div>
+            <el-button type="primary" link @click="router.push(`/courses/${course.id}`)">
+              进入课程
+            </el-button>
           </div>
         </article>
       </div>
     </AsyncState>
 
-    <div v-if="total > size" class="course-pager">
+    <div v-if="total > pageSize" class="course-pager">
       <el-pagination
         v-model:current-page="page"
-        :page-size="size"
+        :page-size="pageSize"
         :total="total"
         layout="prev, pager, next"
         @current-change="load"
@@ -184,6 +251,25 @@ onMounted(load)
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
         <el-button type="primary" :loading="creating" @click="submitCreate">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="editVisible" title="编辑课程" width="440px">
+      <el-form ref="editRef" :model="editForm" :rules="editRules" label-width="80px">
+        <el-form-item label="课程编码">
+          <el-input :model-value="editingCode" disabled />
+        </el-form-item>
+        <el-form-item label="课程名称" prop="name">
+          <el-input v-model="editForm.name" />
+        </el-form-item>
+        <el-form-item label="学期" prop="semester">
+          <el-input v-model="editForm.semester" />
+        </el-form-item>
+      </el-form>
+      <p class="kt-muted edit-hint">课程编码创建后不可修改；负责人不随编辑变化。</p>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingEdit" @click="submitEdit">保存</el-button>
       </template>
     </el-dialog>
 
@@ -253,29 +339,10 @@ onMounted(load)
   color: var(--kt-text-muted);
 }
 
-.course-card__stats {
-  display: flex;
-  gap: 18px;
-  margin: 16px 0;
-  padding: 12px 0;
-  border-top: 1px dashed var(--kt-border);
-  border-bottom: 1px dashed var(--kt-border);
-}
-
-.course-card__stats div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.course-card__stats strong {
-  font-size: 18px;
-  color: var(--kt-text);
-}
-
-.course-card__stats span {
+.course-card__hint {
+  margin: 10px 0 16px;
   font-size: 11.5px;
-  color: var(--kt-text-muted);
+  line-height: 1.6;
 }
 
 .course-card__foot {
@@ -298,7 +365,8 @@ onMounted(load)
   margin-top: 20px;
 }
 
-.join-hint {
+.join-hint,
+.edit-hint {
   margin: 0 0 12px;
   font-size: 12.5px;
   line-height: 1.7;
