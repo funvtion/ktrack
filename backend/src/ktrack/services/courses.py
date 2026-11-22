@@ -60,12 +60,21 @@ async def visible_course_ids(
     return ids
 
 
+async def course_exists(session: AsyncSession, *, course_id: UUID) -> bool:
+    """课程是否存在；用于把「不存在」并入 403 的读鉴权。"""
+    return bool(await session.scalar(select(Course.id).where(Course.id == course_id)))
+
+
 async def ensure_can_read_course(
     session: AsyncSession, *, user_id: UUID, roles: Sequence[str], course_id: UUID
 ) -> None:
-    """课程读取授权；无权限与课程不存在同为 403（防探测）。"""
+    """课程读取授权；无权限与课程不存在同为 403（防探测，管理员同样校验存在性）。"""
     scope = await visible_course_ids(session, user_id=user_id, roles=roles)
-    if scope is None or course_id in scope:
+    if scope is None:  # 管理员：不限范围，但仍要求课程真实存在
+        allowed = await course_exists(session, course_id=course_id)
+    else:
+        allowed = course_id in scope
+    if allowed:
         return
     raise ServiceError(403, "forbidden", "course not found or access denied")
 

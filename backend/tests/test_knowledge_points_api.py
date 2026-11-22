@@ -122,6 +122,14 @@ class TestKnowledgePointTree:
         assert resp.status_code == 403, resp.text
         assert resp.json()["error"]["code"] == "forbidden"
 
+    async def test_admin_unknown_course_tree_is_403(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "admin_demo")
+        resp = await client.get(
+            f"/api/v1/courses/{uuid4()}/knowledge-points", headers=_auth(tokens)
+        )
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "forbidden"
+
     async def test_unauthenticated_is_401(self, client: httpx.AsyncClient) -> None:
         resp = await client.get(f"/api/v1/courses/{COURSE_ID}/knowledge-points")
         assert resp.status_code == 401, resp.text
@@ -150,6 +158,16 @@ class TestKnowledgePointSearch:
         )
         assert resp.status_code == 200, resp.text
         assert [item["code"] for item in resp.json()["items"]] == ["ALG", "LINEAR"]
+
+    async def test_admin_unknown_course_search_is_403(self, client: httpx.AsyncClient) -> None:
+        tokens = await _login(client, "admin_demo")
+        resp = await client.get(
+            "/api/v1/knowledge-points/search",
+            params={"course_id": str(uuid4()), "q": "方程"},
+            headers=_auth(tokens),
+        )
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "forbidden"
 
     async def test_missing_course_id_is_422(self, client: httpx.AsyncClient) -> None:
         tokens = await _login(client, "teacher_demo")

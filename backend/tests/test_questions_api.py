@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -405,6 +405,20 @@ class TestGenerateAndTest:
         assert body["conflict_reason"] is None
         ids = [q["id"] for q in body["questions"]]
         assert len(set(ids)) == 2  # 无重复
+
+    async def test_generate_unknown_knowledge_point_is_422(self, client: httpx.AsyncClient) -> None:
+        """旧口径回归：组卷入参知识点不存在仍返回 422，不被锁前查询改成 404。"""
+        headers = await _teacher(client)
+        resp = await client.post(
+            "/api/v1/tests/generate",
+            json={
+                "knowledge_point_id": str(uuid4()),
+                "difficulty_quotas": [{"difficulty": 1, "count": 1}],
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"] == "knowledge point not found"
 
     async def test_generate_uses_same_course_descendants(self, client: httpx.AsyncClient) -> None:
         headers = await _teacher(client)

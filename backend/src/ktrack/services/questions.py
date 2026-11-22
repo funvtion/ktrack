@@ -468,7 +468,11 @@ async def generate_test(
         select(KnowledgePoint.course_id).where(KnowledgePoint.id == knowledge_point_id)
     )
     if course_id is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="kp not found")
+        # 旧口径：组卷入参知识点不存在时 422（不得被锁前查询改成 404）
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="knowledge point not found",
+        )
     await _lock_course_for_write(session, course_id=course_id)
     root = await _require_kp(session, knowledge_point_id)
     if not is_admin:
