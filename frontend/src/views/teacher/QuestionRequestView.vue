@@ -222,7 +222,10 @@ async function submit(): Promise<void> {
       const result = await questionRequestApi.create({
         course_id: courseId.value,
         request_type: 'import_batch',
-        rows: parsed as never,
+        payload: {
+          rows: parsed as never,
+          row_count: parsed.length,
+        },
       })
       ElMessage.success(`导入申请已提交：${result.id}`)
     } else {

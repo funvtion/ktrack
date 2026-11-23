@@ -1,4 +1,4 @@
-﻿import type { Page, QuestionType } from './types'
+import type { Page, QuestionType } from './types'
 
 export type QuestionRequestType = 'create' | 'update' | 'delete' | 'set_status' | 'import_batch'
 
@@ -26,7 +26,11 @@ export interface QuestionRequestCreate {
 export interface QuestionImportRequest {
   course_id: string
   request_type: 'import_batch'
-  rows: QuestionRequestDraft[]
+  payload: {
+    rows: QuestionRequestDraft[]
+    row_count: number
+    content_hash?: string
+  }
 }
 
 export type QuestionRequestPayload = QuestionRequestCreate | QuestionImportRequest
