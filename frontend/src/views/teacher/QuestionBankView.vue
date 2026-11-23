@@ -12,6 +12,7 @@ import {
   type QuestionStats,
 } from '@/api'
 import { formatDate, questionTypeOptions } from '@/utils/format'
+import { useSessionStore } from '@/stores/session'
 import AsyncState from '@/components/AsyncState.vue'
 import EChart from '@/components/EChart.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -19,6 +20,8 @@ import QuestionTypeTag from '@/components/QuestionTypeTag.vue'
 
 const route = useRoute()
 const router = useRouter()
+const session = useSessionStore()
+const isAdmin = computed(() => session.hasRole('admin'))
 
 const loading = ref(true)
 const error = ref('')
@@ -156,10 +159,18 @@ async function removeQuestion(row: Question): Promise<void> {
 }
 
 function goCreate(): void {
+  if (!isAdmin.value) {
+    void router.push('/teach/question-requests')
+    return
+  }
   void router.push({ path: '/teach/questions/new', query: { course_id: filters.course_id } })
 }
 
 function goEdit(row: Question): void {
+  if (!isAdmin.value) {
+    void router.push('/teach/question-requests')
+    return
+  }
   // 后端没有 GET /questions/{id}，编辑页靠 course_id + code 回查（C-02）
   void router.push({
     path: `/teach/questions/${row.id}/edit`,
@@ -264,11 +275,14 @@ onMounted(async () => {
   <div class="kt-page">
     <PageHeader title="题库管理" subtitle="四种客观题：单选、多选、判断、填空。题干与答案一致性由服务端校验，前端只做体验优化。">
       <template #actions>
-        <el-button @click="importVisible = true">
+        <el-button v-if="isAdmin" @click="importVisible = true">
           <el-icon><Upload /></el-icon>批量导入
         </el-button>
+        <el-button v-else @click="router.push('/teach/question-requests')">
+          <el-icon><Upload /></el-icon>CSV 导入申请
+        </el-button>
         <el-button type="primary" @click="goCreate">
-          <el-icon><Plus /></el-icon>新建题目
+          <el-icon><Plus /></el-icon>{{ isAdmin ? '新建题目' : '提交题目申请' }}
         </el-button>
       </template>
     </PageHeader>
@@ -278,10 +292,10 @@ onMounted(async () => {
       type="warning"
       :closable="false"
       show-icon
-      title="题库变更需管理员审批（BR-04/05），当前为原型"
+      title="教师正式题库写操作必须走申请 + 管理员审核（BR-03～05）"
     >
-      审批与版本 API 尚未交付：本页的创建、编辑、停用直接调用题库接口，只用于联调与演示，
-      不代表正式审批流程。正式上线前教师操作应改为「提交申请」。
+      教师调用旧 POST/PUT/PATCH/DELETE /questions 与题库 CSV 导入会被后端 403；请使用“题目申请”提交新增/修改/删除/发布停用/导入批次，管理员批准后写正式题与版本。
+      管理员仍可在本页直接维护，所有正式内容变更写版本与审计。
     </el-alert>
 
     <div class="bank-layout">
@@ -356,8 +370,8 @@ onMounted(async () => {
             </el-table-column>
             <el-table-column label="操作" width="128" fixed="right">
               <template #default="{ row }">
-                <el-button text size="small" type="primary" @click="goEdit(row)">编辑</el-button>
-                <el-button text size="small" type="danger" @click="removeQuestion(row)">删除</el-button>
+                <el-button text size="small" type="primary" @click="goEdit(row)">{{ isAdmin ? '编辑' : '申请修改' }}</el-button>
+                <el-button v-if="isAdmin" text size="small" type="danger" @click="removeQuestion(row)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
