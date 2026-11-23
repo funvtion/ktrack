@@ -8,7 +8,7 @@ import {
   learningApi,
   type CauseCode,
   type ErrorStats,
-  type KnowledgeSearchItem,
+  type KnowledgePoint,
   type WrongQuestion,
 } from '@/api'
 import { useSessionStore } from '@/stores/session'
@@ -36,7 +36,7 @@ const filters = reactive({
   status: '',
 })
 
-const knowledgeOptions = ref<KnowledgeSearchItem[]>([])
+const knowledgeOptions = ref<KnowledgePoint[]>([])
 const stats = ref<ErrorStats | null>(null)
 
 const retryVisible = ref(false)
@@ -122,8 +122,12 @@ async function loadStats(): Promise<void> {
 }
 
 async function loadOptions(): Promise<void> {
+  const courseIds = [...new Set((session.user?.classes ?? []).map((cls) => cls.course_id))]
   try {
-    knowledgeOptions.value = await courseApi.search('')
+    const results = await Promise.all(
+      courseIds.map((courseId) => courseApi.search({ course_id: courseId, limit: 50 })),
+    )
+    knowledgeOptions.value = results.flatMap((result) => result.items)
   } catch {
     knowledgeOptions.value = []
   }

@@ -68,10 +68,17 @@ check('GET /users/me 返回角色与班级', meData.roles.includes('student') &&
 const anonymous = call('GET', '/api/v1/users/me')
 check('未带令牌返回 401', anonymous.status === 401)
 
-const tree = call('GET', '/api/v1/courses/c-math/knowledge-points/tree', undefined, studentToken)
-const roots = tree.data as { name: string; mastery: number | null; children: unknown[] }[]
-check('知识点树返回 3 个根节点', roots.length === 3, `实际 ${roots.length}`)
-check('学生视角带掌握度', typeof roots[0]?.mastery === 'number')
+const tree = call('GET', '/api/v1/courses/c-math/knowledge-points', undefined, studentToken)
+const treeData = tree.data as {
+  course_id: string
+  nodes: { name: string; mastery: number | null; children: unknown[] }[]
+}
+check(
+  '知识点树返回 3 个根节点且带 course_id',
+  treeData.course_id === 'c-math' && treeData.nodes.length === 3,
+  `实际 ${treeData.nodes?.length}`,
+)
+check('本轮 mastery 为 null（不伪造 0）', treeData.nodes[0]?.mastery === null)
 
 const questions = call('GET', '/api/v1/questions?course_id=c-math&page_size=100', undefined, studentToken)
 const questionPage = questions.data as { total: number; page_size: number; items: { id: string }[] }
@@ -384,6 +391,224 @@ check(
   prereqForbidden.status === 403 &&
     (prereqForbidden.data as M2Body).error?.code === 'forbidden',
   JSON.stringify(prereqForbidden.data),
+)
+
+/* ------------------------- 课程与知识点真实接口回归 ------------------------- */
+
+console.log('\n[课程与知识点：列表/详情/树/搜索/CRUD/删除保护]')
+
+const teacherCourses = call('GET', '/api/v1/courses?page=1&page_size=20', undefined, teacherToken)
+const teacherCoursePage = teacherCourses.data as {
+  items: { code: string; knowledge_count?: number }[]
+  total: number
+  page_size: number
+}
+check(
+  '教师课程列表分页且不含统计字段',
+  teacherCourses.status === 200 &&
+    teacherCoursePage.total === 2 &&
+    teacherCoursePage.page_size === 20 &&
+    teacherCoursePage.items.every((course) => !('knowledge_count' in course)),
+  JSON.stringify(teacherCoursePage),
+)
+
+const filteredCourses = call('GET', '/api/v1/courses?q=函数', undefined, teacherToken)
+check(
+  '课程列表 q 过滤',
+  filteredCourses.status === 200 &&
+    (filteredCourses.data as { items: { code: string }[] }).items[0]?.code === 'FUNC-ADV',
+  JSON.stringify(filteredCourses.data),
+)
+
+const studentCourses = call('GET', '/api/v1/courses', undefined, studentToken)
+check(
+  '学生仅见所在班级课程',
+  studentCourses.status === 200 &&
+    (studentCourses.data as { total: number; items: { code: string }[] }).total === 1 &&
+    (studentCourses.data as { items: { code: string }[] }).items[0]?.code === 'MATH-DEMO',
+  JSON.stringify(studentCourses.data),
+)
+
+const courseDetail = call('GET', '/api/v1/courses/c-math', undefined, teacherToken)
+const courseDetailData = courseDetail.data as {
+  knowledge_point_count: number
+  question_count: number
+  class_count: number
+  created_at: string
+  knowledge_count?: number
+}
+check(
+  '课程详情统计口径与字段名',
+  courseDetail.status === 200 &&
+    courseDetailData.knowledge_point_count === 8 &&
+    courseDetailData.question_count === 18 &&
+    courseDetailData.class_count === 2 &&
+    Boolean(courseDetailData.created_at) &&
+    !('knowledge_count' in courseDetailData),
+  JSON.stringify(courseDetailData),
+)
+
+const forbiddenCourse = call('GET', '/api/v1/courses/c-func', undefined, studentToken)
+check(
+  '学生读非班级课程返回 403 forbidden',
+  forbiddenCourse.status === 403 &&
+    (forbiddenCourse.data as M2Body).error?.code === 'forbidden',
+  JSON.stringify(forbiddenCourse.data),
+)
+
+const kpSearch = call('GET', '/api/v1/knowledge-points/search?course_id=c-math&limit=5', undefined, teacherToken)
+const kpSearchData = kpSearch.data as {
+  items: { code: string; children?: unknown; course_id?: string }[]
+  total: number
+}
+check(
+  '知识点搜索 course_id 必填、limit 生效且不返回 children/course_id',
+  kpSearch.status === 200 &&
+    kpSearchData.items.length === 5 &&
+    kpSearchData.total === 5 &&
+    kpSearchData.items.every((item) => !('children' in item) && !('course_id' in item)),
+  JSON.stringify(kpSearchData),
+)
+
+const kpSearchMissingCourse = call('GET', '/api/v1/knowledge-points/search', undefined, teacherToken)
+check(
+  '搜索缺 course_id 返回 422 invalid_format',
+  kpSearchMissingCourse.status === 422 &&
+    (kpSearchMissingCourse.data as M2Body).error?.code === 'invalid_format',
+  JSON.stringify(kpSearchMissingCourse.data),
+)
+
+const directPrereq = call('GET', '/api/v1/knowledge-points/kp-quad/prerequisites', undefined, teacherToken)
+const directPrereqData = directPrereq.data as {
+  knowledge_point_id: string
+  items: { id: string; code: string; name: string }[]
+}
+check(
+  '直接前驱只返回 {id,code,name}',
+  directPrereq.status === 200 &&
+    directPrereqData.knowledge_point_id === 'kp-quad' &&
+    directPrereqData.items.some((item) => item.id === 'kp-linear') &&
+    directPrereqData.items.every((item) => Boolean(item.code) && Boolean(item.name)),
+  JSON.stringify(directPrereqData),
+)
+
+const createdKp = call('POST', '/api/v1/knowledge-points', {
+  course_id: 'c-math',
+  code: 'TEST-NEW',
+  name: '新知识点',
+  parent_id: 'kp-alg',
+  sort_order: 90,
+}, teacherToken)
+const createdKpData = createdKp.data as { id: string; code: string; parent_id: string }
+check(
+  '新增知识点 201 且父节点同课',
+  createdKp.status === 201 &&
+    createdKpData.code === 'TEST-NEW' &&
+    createdKpData.parent_id === 'kp-alg',
+  JSON.stringify(createdKp.data),
+)
+
+const duplicateKp = call('POST', '/api/v1/knowledge-points', {
+  course_id: 'c-math',
+  code: 'TEST-NEW',
+  name: '重复编码',
+}, teacherToken)
+check(
+  '同课重复知识点编码 409 kp_code_exists',
+  duplicateKp.status === 409 &&
+    (duplicateKp.data as M2Body).error?.code === 'kp_code_exists',
+  JSON.stringify(duplicateKp.data),
+)
+
+const invalidParent = call('POST', '/api/v1/knowledge-points', {
+  course_id: 'c-math',
+  code: 'TEST-BAD-PARENT',
+  name: '跨课父节点',
+  parent_id: 'kp-set',
+}, teacherToken)
+check(
+  '跨课程父节点 422 invalid_parent',
+  invalidParent.status === 422 &&
+    (invalidParent.data as M2Body).error?.code === 'invalid_parent',
+  JSON.stringify(invalidParent.data),
+)
+
+const treeCycle = call('PUT', '/api/v1/knowledge-points/kp-alg', {
+  parent_id: createdKpData.id,
+}, teacherToken)
+check(
+  '父节点移动到自身后代 422 tree_cycle 且 details 无路径',
+  treeCycle.status === 422 &&
+    (treeCycle.data as M2Body).error?.code === 'tree_cycle' &&
+    (treeCycle.data as { error?: { details?: { knowledge_point_id?: string } } }).error?.details
+      ?.knowledge_point_id === 'kp-alg',
+  JSON.stringify(treeCycle.data),
+)
+
+const updatedKp = call('PUT', `/api/v1/knowledge-points/${createdKpData.id}`, {
+  name: '新知识点-改',
+  sort_order: 95,
+}, teacherToken)
+check(
+  '编辑知识点名称/排序 200',
+  updatedKp.status === 200 &&
+    (updatedKp.data as { name: string; sort_order: number }).name === '新知识点-改' &&
+    (updatedKp.data as { sort_order: number }).sort_order === 95,
+  JSON.stringify(updatedKp.data),
+)
+
+const deletedKp = call('DELETE', `/api/v1/knowledge-points/${createdKpData.id}`, undefined, teacherToken)
+check('无引用知识点删除 204', deletedKp.status === 204, JSON.stringify(deletedKp.data))
+
+const deleteReferencedKp = call('DELETE', '/api/v1/knowledge-points/kp-linear', undefined, teacherToken)
+check(
+  '被引用知识点删除 409 kp_has_references 且列出类型',
+  deleteReferencedKp.status === 409 &&
+    (deleteReferencedKp.data as M2Body).error?.code === 'kp_has_references' &&
+    ((deleteReferencedKp.data as { error?: { details?: { references?: { code: string }[] } } })
+      .error?.details?.references?.length ?? 0) > 0,
+  JSON.stringify(deleteReferencedKp.data),
+)
+
+const deleteReferencedCourse = call('DELETE', '/api/v1/courses/c-math', undefined, teacherToken)
+const courseRefCodes =
+  (deleteReferencedCourse.data as { error?: { details?: { references?: { code: string }[] } } })
+    .error?.details?.references?.map((item) => item.code) ?? []
+check(
+  '有引用课程删除 409 course_has_references',
+  deleteReferencedCourse.status === 409 &&
+    (deleteReferencedCourse.data as M2Body).error?.code === 'course_has_references' &&
+    courseRefCodes.includes('classes') &&
+    courseRefCodes.includes('knowledge_points') &&
+    courseRefCodes.includes('questions'),
+  JSON.stringify(deleteReferencedCourse.data),
+)
+
+const createdCourse = call('POST', '/api/v1/courses', {
+  code: 'TMP-2027',
+  name: '临时课程',
+  semester: '2027春',
+}, teacherToken)
+const createdCourseData = createdCourse.data as { id: string; code: string }
+check(
+  '创建课程 201 且创建人即负责人',
+  createdCourse.status === 201 && createdCourseData.code === 'TMP-2027',
+  JSON.stringify(createdCourse.data),
+)
+
+const emptyCourseDelete = call('DELETE', `/api/v1/courses/${createdCourseData.id}`, undefined, teacherToken)
+check('空课程删除 204', emptyCourseDelete.status === 204, JSON.stringify(emptyCourseDelete.data))
+
+const duplicateCourse = call('POST', '/api/v1/courses', {
+  code: 'MATH-DEMO',
+  name: '重复课程',
+  semester: '2027春',
+}, teacherToken)
+check(
+  '重复课程编码 409 course_code_exists',
+  duplicateCourse.status === 409 &&
+    (duplicateCourse.data as M2Body).error?.code === 'course_code_exists',
+  JSON.stringify(duplicateCourse.data),
 )
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)

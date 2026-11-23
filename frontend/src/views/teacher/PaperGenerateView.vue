@@ -143,7 +143,8 @@ async function loadCourses(): Promise<void> {
 }
 
 async function loadTree(): Promise<void> {
-  tree.value = courseId.value ? await courseApi.tree(courseId.value) : []
+  const data = courseId.value ? await courseApi.tree(courseId.value) : null
+  tree.value = data?.nodes ?? []
 }
 
 async function generate(): Promise<void> {

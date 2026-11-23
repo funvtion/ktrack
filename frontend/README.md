@@ -6,16 +6,21 @@
 
 ## 1. 现在能做什么
 
-| 角色 | 页面 | 覆盖需求 |
-| --- | --- | --- |
-| 通用 | 登录、注册、个人资料、403、404 | `REQ-M1-001/002/007`、`REQ-X-001` |
-| 通用 | 序列重放 `/replay`（公开页，无需登录） | `REQ-M4-005` 的联调工具，对应 `POST /analytics/replay` |
-| 学生 | 工作台、课程列表、课程详情（知识点树）、在线作答、判分结果、作答历史 | `REQ-M2-004/008`、`REQ-M4-001~007` |
-| 学生 | 错题本（筛选 / 错因归类 / 订正）、推荐练习（理由 + Provider 标志）、我的学情（曲线 / 掌握度分布 / 错因构成） | `REQ-M4-005`、`REQ-M5-001~008`、`REQ-M6-002` |
-| 教师 | 班级与邀请码（建班 / 生成 / 撤销 / 移除成员）、课程与知识点维护（树 / 前驱 / 环检测提示） | `REQ-M1-005/008`、`REQ-M2-001~008` |
-| 教师 | 题库管理（四种题型 / 筛选 / 分页 / 批量导入报告）、题目编辑器（选项与答案一致性校验）、组卷与试卷（难度配额 / 无解提示 / 保存 / 发布） | `REQ-M3-001~008` |
-| 教师 | 班级学情（知识点 × 学生矩阵 / 成绩排名 / 个人曲线 / CSV 导出） | `REQ-M6-001/002/003/005` |
-| 管理员 | 数据看板、用户与角色、系统参数（阈值 + BKT 五参数 + Provider + 限频）、审计日志 | `REQ-M1-004`、`REQ-M4-008/009`、`REQ-M6-004/006/007` |
+| 角色 | 页面 | 覆盖需求 | 后端状态（2026-11-22） |
+| --- | --- | --- | --- |
+| 通用 | 登录、注册、个人资料、403、404 | `REQ-M1-001/002/007`、`REQ-X-001` | **真实** |
+| 通用 | 序列重放 `/replay`（公开页，无需登录） | `REQ-M4-005` 的联调工具，对应 `POST /analytics/replay` | **真实**（engine 重放） |
+| 学生 | 课程列表、课程详情（知识点树） | `REQ-M2-004/008` | **真实**（MR #19）；`mastery` 本轮恒为 null |
+| 学生 | 在线作答、判分结果、作答历史 | `REQ-M4-001~007` | Mock；真实作答接口未交付 |
+| 学生 | 错题本、推荐练习、我的学情 | `REQ-M4-005`、`REQ-M5-001~008`、`REQ-M6-002` | Mock；真实接口未交付 |
+| 教师 | 班级与邀请码 | `REQ-M1-005/008` | **真实** |
+| 教师 | 课程与知识点维护（树 / 前驱 / 环检测提示） | `REQ-M2-001~008` | **真实**（MR #19 课程/知识点/前驱）；M2 CSV 未交付 |
+| 教师 | 题库管理（四种题型 / 筛选 / 分页 / 批量导入报告）、题目编辑器 | `REQ-M3-001~008` | **基础接口真实**；修改申请/管理员审核/不可变版本未交付，编辑直接更新原题 |
+| 教师 | 组卷与试卷（难度配额 / 无解提示 / 保存草稿） | `REQ-M3-001~008` | 生成与存草稿**真实**；试卷列表/发布未接入；仅单知识点子树配额 |
+| 教师 | 班级学情（矩阵 / 排名 / 曲线 / CSV） | `REQ-M6-001/002/003/005` | Mock；真实接口未交付 |
+| 管理员 | 数据看板、用户与角色、系统参数、审计日志 | `REQ-M1-004`、`REQ-M4-008/009`、`REQ-M6-004/006/007` | 页面为 Mock；仅角色变更 API 存在，列表/参数/审计接口未交付 |
+
+> **页面存在、API 客户端存在，不等于真实后端已交付。** 关闭 Mock 后只有上表标“真实”的能力可用；其余页面会显示空态、403/404 或“未接入”，不能作为真实业务链路验收。
 
 未做（属于 Could 或后端未冻结）：
 
@@ -40,24 +45,25 @@ npm run lint           # eslint src
 
 ## 3. Mock 层：为什么有、怎么关
 
-**现状**：`backend/src/ktrack/api/v1.py` 已挂载认证、班级、题库、试卷和授课关系等 M1/M3 基础路由，
-但需求池里的 M2 持久化及 M4–M6 完整业务接口仍未全部实现。按分工指南 7.2：
+**现状**：`backend/src/ktrack/api/v1.py` 已挂载认证、班级、课程/知识点（MR #19）、题库、组卷生成与保存、授课关系和整班重放等基础路由；
+M4–M6 的作答、错题、推荐、学情、管理员看板/参数/审计等完整业务接口仍未交付。按分工指南 7.2：
 
 > API 未冻结时，可以使用明确标注的本地 mock，但接口一旦由决策者确认，
 > 必须删除重复 mock 并以真实 API 为准。
 
 因此：
 
-- Mock 数据在 `src/api/mock/`，路由表按需求池的**真实路径与字段名**实现，
-  不是随手编的假结构；
+- Mock 数据在 `src/api/mock/`，路由表按需求池与**真实契约**实现，不是随手编的假结构；
 - 页面里不出现 `if (mock)` 分支，只有 `src/api/http.ts` 一处挂载 adapter；
 - 顶栏常驻 `演示数据（本地 Mock）` 标签，登录页标注演示口令，避免把演示数据当真实数据；
 - 关闭方式：访问 `?mock=0` 立即切真实 API，或设 `VITE_USE_MOCK=false`；`?mock=1` 可强制开启。
 - 默认值按环境区分（dev 开、build 关），所以即使 `.env.production` 被 `.gitignore` 忽略，
   镜像构建出来也不会误用演示数据——这一条是 W0 复核时补的，见第 10 节。
 
-Mock 里不是死数据：判分、BKT 更新、错题生成、幂等键去重、组卷无解、前驱成环、
-CSV 导入行级报错都是真实实现的，所以界面交互经得起现场演示。
+**关闭 Mock 后的真实范围**：仅第 1 节标“真实”的能力可用；作答/判分/历史、错题/推荐/学情、班级学情、管理员看板/参数/审计会显示空态或错误，不能宣称“关闭 Mock 后所有页面直接可用”。
+
+Mock 内部实现了判分、BKT 更新、错题生成、幂等键去重、组卷无解、前驱成环、CSV 导入行级报错等交互逻辑，用于界面演示；
+这些是**浏览器内存演示数据**，不代表真实后端持久化，也不能作为 PostgreSQL/整链路的验收证据。
 
 **删除 Mock 的步骤**（接口冻结后）：
 
@@ -70,21 +76,23 @@ CSV 导入行级报错都是真实实现的，所以界面交互经得起现场�
 
 所有请求都从 `src/api/` 的模块发出，页面不直接 import axios。路径与需求池一一对应：
 
-| 模块 | 前端方法 | 接口 |
-| --- | --- | --- |
-| 认证 | `authApi.login/register/me/logout` | `POST /auth/login`、`/auth/register`、`/auth/logout`、`GET /users/me` |
-| 用户 | `adminApi.users/setRole` | `GET /users`、`PUT /users/{id}/role` |
-| 班级 | `classApi.*` | `GET/POST /classes`、`POST /classes/join`、`GET/DELETE /classes/{id}/members`、`/classes/{id}/invite-codes`、`DELETE /invite-codes/{code}` |
-| 课程 | `courseApi.*` | `GET/POST /courses`、`GET/PUT /courses/{id}` |
-| 知识点 | `courseApi.tree/createPoint/updatePoint/deletePoint/addPrerequisite/search` | `GET /courses/{id}/knowledge-points/tree`、`POST /courses/{id}/knowledge-points`、`PUT/DELETE /knowledge-points/{id}`、`POST /courses/{course_id}/knowledge-points/{knowledge_point_id}/prerequisites`、`GET /knowledge-points?search=` |
-| 题库 | `questionApi.*` | `GET/POST /questions`、`GET/PUT/DELETE /questions/{id}`、`GET /questions/stats`、`POST /questions/import` |
-| 组卷 | `questionApi.generate/savePaper/papers/paper/publish` | `POST /tests/generate`、`POST /tests`、`GET /tests`、`GET /tests/{id}`、`POST /tests/{id}/publish` |
-| 作答 | `attemptApi.submit/result/history` | `POST /attempts`、`GET /attempts/{id}`、`GET /students/{id}/attempts` |
-| 知识追踪 | `attemptApi.replay/config/updateConfig/rebuild/series` | `POST /analytics/replay`、`GET/PUT /knowledge-tracing/config`、`POST /knowledge-tracing/rebuild`、`GET /knowledge-tracing/replay` |
-| 错题 | `learningApi.wrongQuestions/setCause/retry/errorStats/recommendNext` | `GET /wrong-questions`、`PUT /wrong-questions/{id}/cause`、`POST /wrong-questions/{id}/retry`、`GET /students/{id}/error-stats`、`GET /students/{id}/recommend-next` |
-| 推荐 | `learningApi.recommend` | `GET /recommend?limit=` |
-| 学情 | `learningApi.masteryTable/learningCurve/gradeSummary` | `GET /classes/{id}/mastery-table`、`GET /students/{id}/learning-curve`、`GET /classes/{id}/grade-summary` |
-| 管理 | `adminApi.stats/auditLogs/params/updateParams/exportCsv/importCsv` | `GET /admin/stats`、`GET /admin/audit-logs`、`GET/PUT /admin/params`、`GET /export/{scope}.csv`、`POST /import` |
+| 模块 | 前端方法 | 接口 | 真实后端状态 |
+| --- | --- | --- | --- |
+| 认证 | `authApi.login/register/me/logout` | `POST /auth/login`、`/auth/register`、`/auth/logout`、`GET /users/me` | **真实** |
+| 用户 | `adminApi.users/setRole` | `GET /users`、`PUT /users/{id}/role` | 列表 Mock；角色变更 API 真实、页面未接真实列表 |
+| 班级 | `classApi.*` | `GET/POST /classes`、`POST /classes/join`、`GET/DELETE /classes/{id}/members`、`/classes/{id}/invite-codes`、`DELETE /invite-codes/{code}` | **真实**（M1） |
+| 课程 | `courseApi.list/detail/create/update/remove` | `GET/POST /courses`、`GET/PUT/DELETE /courses/{id}`（`page_size`、`semester`、`q`） | **真实**（MR #19） |
+| 知识点 | `courseApi.tree/search/prerequisites/createPoint/updatePoint/deletePoint/addPrerequisite` | `GET /courses/{id}/knowledge-points`、`GET /knowledge-points/search`、`GET /knowledge-points/{id}/prerequisites`、`POST /knowledge-points`、`PUT/DELETE /knowledge-points/{id}`、`POST /courses/{course_id}/knowledge-points/{knowledge_point_id}/prerequisites` | **真实**（MR #19；前驱写入限授课教师/管理员） |
+| 题库 | `questionApi.*` | `GET/POST /questions`、`GET/PUT/DELETE /questions/{id}`、`GET /questions/stats`、`POST /questions/import` | **基础接口真实**；修改申请/审核/不可变版本未交付 |
+| 组卷 | `questionApi.generate/savePaper/papers/paper/publish` | `POST /tests/generate`、`POST /tests`、`GET /tests`、`GET /tests/{id}`、`POST /tests/{id}/publish` | 生成/存草稿真实；列表/详情/发布 Mock 或未接入 |
+| 作答 | `attemptApi.submit/result/history` | `POST /attempts`、`GET /attempts/{id}`、`GET /students/{id}/attempts` | Mock；真实接口未交付 |
+| 知识追踪 | `attemptApi.replay/config/updateConfig/rebuild/series` | `POST /analytics/replay`、`GET/PUT /knowledge-tracing/config`、`POST /knowledge-tracing/rebuild`、`GET /knowledge-tracing/replay` | 重放真实；config/rebuild/series Mock |
+| 错题 | `learningApi.wrongQuestions/setCause/retry/errorStats/recommendNext` | `GET /wrong-questions`、`PUT /wrong-questions/{id}/cause`、`POST /wrong-questions/{id}/retry`、`GET /students/{id}/error-stats`、`GET /students/{id}/recommend-next` | Mock；真实接口未交付 |
+| 推荐 | `learningApi.recommend` | `GET /recommend?limit=` | Mock；真实接口未交付 |
+| 学情 | `learningApi.masteryTable/learningCurve/gradeSummary` | `GET /classes/{id}/mastery-table`、`GET /students/{id}/learning-curve`、`GET /classes/{id}/grade-summary` | Mock；真实接口未交付 |
+| 管理 | `adminApi.stats/auditLogs/params/updateParams/exportCsv/importCsv` | `GET /admin/stats`、`GET /admin/audit-logs`、`GET/PUT /admin/params`、`GET /export/{scope}.csv`、`POST /import` | Mock；真实接口未交付 |
+
+> **接口客户端存在不等于后端已交付**：上表“真实”是本轮可关闭 Mock 验证的范围；标 Mock/未接入的页面仅作界面演示，不能作为真实业务链路或技术验收证据。组卷仍是现有单知识点子树 + 难度配额，不是多知识点分组配额或固定版本发布。
 
 > 例外说明：`GET /questions/{id}` 不在需求池的逐条列表里，但"编辑题目"必须有单条读取；
 > 已按 M3 的 CRUD 语义补在契约中，合并前需决策者确认。
@@ -128,9 +136,13 @@ src/
 
 ## 7. 已知限制与待决策
 
+**真实后端范围（2026-11-22）**：本轮只有认证/班级、课程、知识点、前驱、题库基础、组卷生成与存草稿、整班重放可关闭 Mock 使用；
+作答/判分/历史、错题/推荐/学情、班级学情、管理员看板/参数/审计等真实接口尚未交付，页面保留为 Mock 演示，不得宣称“关闭 Mock 后整套系统可用”。
+组卷仍是单知识点子树 + 难度配额，多知识点分组配额、固定发布版本未实现；题目编辑直接更新原题，无独立审核草稿或不可变版本。
+
 1. **单题作答**：推荐接口返回单题（`REQ-M5-003`），但作答契约以试卷为单位（`REQ-M4-001`），
    所以推荐卡片的按钮跳到该课程已发布试卷，而不是原地开练。等决策者确认单题作答契约后，
-   只需在 `PracticeView` 增加一个按 `question_id` 取题的入口。
+   只需在 `PracticeView` 增加一个按 `question_id` 取题的入口；该链路当前仅在 Mock 演示模式可用。
 2. **判分明细**：`GET /attempts/{id}` 只对本次会话提交的记录可用；种子里的历史作答
    只能展示总分与正确率（历史页已按此设计）。若需要历史明细，需要后端补 `attempt_items` 查询。
 3. **修改口令**：M1 只冻结了登录/刷新/登出，没有修改口令接口；个人资料页用提示代替假按钮。
@@ -143,7 +155,7 @@ src/
 ```powershell
 npm run lint      # eslint（vue3-essential + @typescript-eslint/recommended）
 npm run build     # vue-tsc --noEmit 严格类型检查 + vite 产物
-npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
+npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：68 项断言
 ```
 
 `tsconfig.json` 开启 `strict`、`noUnusedLocals`、`noUnusedParameters`，
@@ -152,7 +164,7 @@ npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
 `test:mock` 用 esbuild 把 `scripts/smoke-mock.ts` 打包后直接调用内存路由表，覆盖：
 
 - 登录成功 / 错误口令 401 / 无令牌 401；
-- 知识点树（3 个根节点、学生视角带掌握度）；
+- **课程与知识点**：课程列表分页/`q`/角色可见范围、详情统计口径、树 `{course_id,nodes}` 与 `mastery=null`、搜索 `course_id` 必填与 `limit`、直接前驱 `{id,code,name}`、节点增改删、`kp_code_exists`/`invalid_parent`/`tree_cycle`、课程与知识点删除保护 409；
 - 题库筛选（本课程 17 题）；
 - 组卷无解返回 409 并说明缺口、正常组卷题量与总分；
 - 提交作答判分（1 对 1 错得 10 分）、掌握度变化、错题自动生成；
@@ -163,7 +175,7 @@ npm run test:mock # Mock 层 + 序列解析 + 重放数值冒烟：49 项断言
 - **序列解析回归**：空输入、`1,,0`、非 0/1、行长度不一致、中间空行全部明确拒绝，尾部换行被忽略；
 - **重放数值回归**：`[[1,0],[1,1]]` 的最终掌握度与 `next_p_correct` 与 `docs/09` 示例逐位一致。
 
-实测输出：`ALL PASS`（49/49）。
+实测输出：`ALL PASS`（68/68）。
 
 ## 9. 演示账号
 

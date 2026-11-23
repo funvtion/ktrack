@@ -140,7 +140,7 @@ async function loadTree(): Promise<void> {
     tree.value = []
     return
   }
-  tree.value = await courseApi.tree(form.course_id)
+  tree.value = (await courseApi.tree(form.course_id)).nodes
 }
 
 async function loadQuestion(): Promise<void> {

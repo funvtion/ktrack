@@ -207,13 +207,131 @@ function kpName(id: string): string {
   return db.knowledgePoints.find((kp) => kp.id === id)?.name ?? id
 }
 
-function courseView(course: Course): Course {
+function courseItem(course: db.MockCourse): Course {
   return {
-    ...course,
-    knowledge_count: db.knowledgePoints.filter((kp) => kp.course_id === course.id).length,
+    id: course.id,
+    code: course.code,
+    name: course.name,
+    semester: course.semester,
+    owner_id: course.owner_id,
+    owner_name: course.owner_name,
+  }
+}
+
+function courseDetail(course: db.MockCourse) {
+  return {
+    ...courseItem(course),
+    knowledge_point_count: db.knowledgePoints.filter((kp) => kp.course_id === course.id).length,
     question_count: db.questions.filter((question) => question.course_id === course.id).length,
     class_count: db.classes.filter((cls) => cls.course_id === course.id).length,
+    created_at: course.created_at,
+    updated_at: course.created_at,
   }
+}
+
+/** 当前用户在 Mock 中的可见课程；null 表示管理员不限制 */
+function visibleCourseIds(user: db.MockUser): Set<string> | null {
+  if (user.roles.includes('admin')) return null
+  const ids = new Set<string>()
+  if (user.roles.includes('teacher')) {
+    db.courses.filter((course) => course.owner_id === user.id).forEach((course) => ids.add(course.id))
+    db.classes
+      .filter((cls) => cls.teacher_id === user.id)
+      .forEach((cls) => ids.add(cls.course_id))
+  }
+  if (user.roles.includes('student')) {
+    const classIds = db.classMembers
+      .filter((member) => member.user_id === user.id)
+      .map((member) => member.class_id)
+    db.classes.filter((cls) => classIds.includes(cls.id)).forEach((cls) => ids.add(cls.course_id))
+  }
+  return ids
+}
+
+function readableCourse(ctx: Ctx, id: string): db.MockCourse {
+  const user = requireUser(ctx)
+  const course = db.courseById(id)
+  const scope = visibleCourseIds(user)
+  if (!course || (scope && !scope.has(course.id))) {
+    throw new MockM2Error(403, 'forbidden', 'course not found or access denied')
+  }
+  return course
+}
+
+function manageableCourse(ctx: Ctx, id: string): db.MockCourse {
+  const user = requireRole(ctx, 'teacher', 'admin')
+  const course = db.courseById(id)
+  if (!course || (!user.roles.includes('admin') && course.owner_id !== user.id)) {
+    throw new MockM2Error(403, 'forbidden', 'course not found or access denied')
+  }
+  return course
+}
+
+function writableKnowledgePoint(ctx: Ctx, knowledgePointId: string): (typeof db.knowledgePoints)[number] {
+  const user = requireRole(ctx, 'teacher', 'admin')
+  const node = db.knowledgePoints.find((kp) => kp.id === knowledgePointId)
+  const course = node?.course_id ? db.courseById(node.course_id) : undefined
+  const isOwner = Boolean(course && course.owner_id === user.id)
+  const isTeacher = Boolean(
+    course && db.classes.some((cls) => cls.course_id === course.id && cls.teacher_id === user.id),
+  )
+  if (!node || !course || (!isOwner && !isTeacher && !user.roles.includes('admin'))) {
+    throw new MockM2Error(403, 'forbidden', 'knowledge point not found or access denied')
+  }
+  return node
+}
+
+function nodeItem(node: (typeof db.knowledgePoints)[number]) {
+  return {
+    id: node.id,
+    code: node.code,
+    name: node.name,
+    parent_id: node.parent_id,
+    sort_order: node.sort_order,
+    description: node.description,
+    mastery: null,
+  }
+}
+
+function courseReferences(courseId: string): { code: string; count: number }[] {
+  const references: { code: string; count: number }[] = []
+  const classes = db.classes.filter((cls) => cls.course_id === courseId).length
+  if (classes) references.push({ code: 'classes', count: classes })
+  const knowledgePoints = db.knowledgePoints.filter((kp) => kp.course_id === courseId).length
+  if (knowledgePoints) references.push({ code: 'knowledge_points', count: knowledgePoints })
+  const questions = db.questions.filter((question) => question.course_id === courseId)
+  if (questions.length) references.push({ code: 'questions', count: questions.length })
+  const questionIds = questions.map((question) => question.id)
+  const tests = db.tests.filter((test) =>
+    test.question_ids.some((questionId) => questionIds.includes(questionId)),
+  ).length
+  if (tests) references.push({ code: 'tests', count: tests })
+  return references
+}
+
+function knowledgePointReferences(knowledgePointId: string): { code: string; count: number }[] {
+  const references: { code: string; count: number }[] = []
+  const children = db.knowledgePoints.filter((kp) => kp.parent_id === knowledgePointId).length
+  if (children) references.push({ code: 'children', count: children })
+  const questionIds = db.questions
+    .filter((question) => question.knowledge_point_id === knowledgePointId)
+    .map((question) => question.id)
+  if (questionIds.length) references.push({ code: 'questions', count: questionIds.length })
+  const testIds = db.tests
+    .filter((test) => test.question_ids.some((questionId) => questionIds.includes(questionId)))
+    .map((test) => test.id)
+  const attempts = db.attempts.filter((attempt) => testIds.includes(attempt.test_id)).length
+  if (attempts) references.push({ code: 'attempts', count: attempts })
+  const testQuestions = db.tests.reduce(
+    (total, test) => total + test.question_ids.filter((id) => questionIds.includes(id)).length,
+    0,
+  )
+  if (testQuestions) references.push({ code: 'test_questions', count: testQuestions })
+  const masterySnapshots = Object.values(db.mastery).filter(
+    (row) => row[knowledgePointId] !== null && row[knowledgePointId] !== undefined,
+  ).length
+  if (masterySnapshots) references.push({ code: 'mastery_snapshots', count: masterySnapshots })
+  return references
 }
 
 function paperView(test: (typeof db.tests)[number]): TestPaper {
@@ -261,14 +379,10 @@ function judge(question: Question, answer: string[]): boolean {
   return answer.includes(String(question.correct_answer.key ?? ''))
 }
 
-function buildTree(courseId: string, viewerId: string | null): KnowledgeNode[] {
+function buildTree(courseId: string): KnowledgeNode[] {
   const nodes: KnowledgeNode[] = db.knowledgePoints
     .filter((kp) => kp.course_id === courseId)
-    .map((kp) => ({
-      ...kp,
-      mastery: viewerId ? masteryOf(viewerId, kp.id) : null,
-      children: [],
-    }))
+    .map((kp) => ({ ...nodeItem(kp), children: [] }))
   const index = new Map(nodes.map((node) => [node.id, node]))
   const roots: KnowledgeNode[] = []
   for (const node of nodes) {
@@ -277,7 +391,9 @@ function buildTree(courseId: string, viewerId: string | null): KnowledgeNode[] {
     else roots.push(node)
   }
   const sortRecursive = (list: KnowledgeNode[]): void => {
-    list.sort((a, b) => a.sort_order - b.sort_order || a.code.localeCompare(b.code))
+    list.sort(
+      (a, b) => a.sort_order - b.sort_order || a.code.localeCompare(b.code) || a.id.localeCompare(b.id),
+    )
     list.forEach((node) => sortRecursive(node.children))
   }
   sortRecursive(roots)
@@ -608,115 +724,291 @@ route('DELETE', '/invite-codes/:code', (ctx) => {
 
 /* ------------------------------ 课程 ------------------------------ */
 
-route('GET', '/courses', (ctx) => {
-  requireUser(ctx)
-  const keyword = (ctx.query.keyword ?? '').trim()
-  const rows = db.courses
-    .map(courseView)
-    .filter((course) => (keyword ? course.name.includes(keyword) || course.code.includes(keyword) : true))
-  return paginate(rows, ctx.query)
-})
+route(
+  'GET',
+  '/courses',
+  (ctx) => {
+    const user = requireUser(ctx)
+    const keyword = (ctx.query.q ?? '').trim().toLowerCase()
+    const semester = (ctx.query.semester ?? '').trim()
+    const scope = visibleCourseIds(user)
+    let rows = db.courses.filter((course) => !scope || scope.has(course.id))
+    if (semester) rows = rows.filter((course) => course.semester === semester)
+    if (keyword) {
+      rows = rows.filter(
+        (course) =>
+          course.name.toLowerCase().includes(keyword) || course.code.toLowerCase().includes(keyword),
+      )
+    }
+    rows = [...rows].sort((a, b) => a.code.localeCompare(b.code) || a.id.localeCompare(b.id))
+    const page = Math.max(1, num(ctx.query.page, 1))
+    const size = Math.min(100, Math.max(1, num(ctx.query.page_size, 20)))
+    const start = (page - 1) * size
+    return {
+      items: rows.slice(start, start + size).map(courseItem),
+      total: rows.length,
+      page,
+      page_size: size,
+    }
+  },
+  true,
+  200,
+  true,
+)
 
-route('POST', '/courses', (ctx) => {
-  const user = requireRole(ctx, 'teacher', 'admin')
-  const code = String(ctx.body.code ?? '').trim().toUpperCase()
-  const name = String(ctx.body.name ?? '').trim()
-  const semester = String(ctx.body.semester ?? '').trim()
-  if (!code || !name) throw new MockError(422, '课程编码与名称必填')
-  if (db.courses.some((course) => course.code === code)) throw new MockError(409, '课程编码已存在')
-  const course: Course = {
-    id: db.nextId('c'),
-    code,
-    name,
-    semester: semester || '2026-fall',
-    owner_id: user.id,
-    owner_name: user.display_name,
-    knowledge_count: 0,
-    question_count: 0,
-    class_count: 0,
-    created_at: new Date().toISOString(),
-  }
-  db.courses.push(course)
-  return course
-})
+route(
+  'POST',
+  '/courses',
+  (ctx) => {
+    const user = requireRole(ctx, 'teacher', 'admin')
+    const code = String(ctx.body.code ?? '').trim()
+    const name = String(ctx.body.name ?? '').trim()
+    const semester = String(ctx.body.semester ?? '').trim()
+    if (!code || !name || !semester) {
+      throw new MockM2Error(422, 'invalid_format', 'code, name and semester are required')
+    }
+    if (db.courses.some((course) => course.code === code)) {
+      throw new MockM2Error(409, 'course_code_exists', 'course code already exists', {
+        course_code: code,
+      })
+    }
+    const course: db.MockCourse = {
+      id: db.nextId('c'),
+      code,
+      name,
+      semester,
+      owner_id: user.id,
+      owner_name: user.display_name,
+      created_at: new Date().toISOString(),
+    }
+    db.courses.push(course)
+    return courseItem(course)
+  },
+  true,
+  201,
+  true,
+)
 
-route('GET', '/courses/:id', (ctx) => {
-  requireUser(ctx)
-  const course = db.courseById(ctx.params.id)
-  if (!course) throw new MockError(404, '课程不存在')
-  return courseView(course)
-})
+route(
+  'GET',
+  '/courses/:id',
+  (ctx) => courseDetail(readableCourse(ctx, ctx.params.id)),
+  true,
+  200,
+  true,
+)
 
-route('PUT', '/courses/:id', (ctx) => {
-  requireRole(ctx, 'teacher', 'admin')
-  const course = db.courseById(ctx.params.id)
-  if (!course) throw new MockError(404, '课程不存在')
-  if (ctx.body.name) course.name = String(ctx.body.name)
-  if (ctx.body.semester) course.semester = String(ctx.body.semester)
-  return courseView(course)
-})
+route(
+  'PUT',
+  '/courses/:id',
+  (ctx) => {
+    const course = manageableCourse(ctx, ctx.params.id)
+    if (ctx.body.name !== undefined) course.name = String(ctx.body.name).trim()
+    if (ctx.body.semester !== undefined) course.semester = String(ctx.body.semester).trim()
+    return courseItem(course)
+  },
+  true,
+  200,
+  true,
+)
+
+route(
+  'DELETE',
+  '/courses/:id',
+  (ctx) => {
+    const course = manageableCourse(ctx, ctx.params.id)
+    const references = courseReferences(course.id)
+    if (references.length) {
+      throw new MockM2Error(409, 'course_has_references', 'course has references', { references })
+    }
+    db.courses.splice(db.courses.indexOf(course), 1)
+  },
+  true,
+  204,
+  true,
+)
 
 /* ------------------------------ 知识点 ------------------------------ */
 
-route('GET', '/courses/:id/knowledge-points/tree', (ctx) => {
-  const user = requireUser(ctx)
-  const course = db.courseById(ctx.params.id)
-  if (!course) throw new MockError(404, '课程不存在')
-  return buildTree(course.id, user.roles.includes('student') ? user.id : null)
-})
+route(
+  'GET',
+  '/courses/:courseId/knowledge-points',
+  (ctx) => {
+    const course = readableCourse(ctx, ctx.params.courseId)
+    return { course_id: course.id, nodes: buildTree(course.id) }
+  },
+  true,
+  200,
+  true,
+)
 
-route('POST', '/courses/:id/knowledge-points', (ctx) => {
-  requireRole(ctx, 'teacher', 'admin')
-  const course = db.courseById(ctx.params.id)
-  if (!course) throw new MockError(404, '课程不存在')
-  const code = String(ctx.body.code ?? '').trim().toUpperCase()
-  const name = String(ctx.body.name ?? '').trim()
-  if (!code || !name) throw new MockError(422, '知识点编码与名称必填')
-  if (db.knowledgePoints.some((kp) => kp.course_id === course.id && kp.code === code)) {
-    throw new MockError(409, `编码 ${code} 在本课程中已存在`)
-  }
-  const parentId = ctx.body.parent_id ? String(ctx.body.parent_id) : null
-  if (parentId && !db.knowledgePoints.some((kp) => kp.id === parentId && kp.course_id === course.id)) {
-    throw new MockError(422, '父知识点不存在或不属于本课程')
-  }
-  const node = {
-    id: db.nextId('kp'),
-    course_id: course.id,
-    parent_id: parentId,
-    code,
-    name,
-    description: String(ctx.body.description ?? ''),
-    sort_order: num(ctx.body.sort_order, db.knowledgePoints.filter((kp) => kp.course_id === course.id).length * 10 + 10),
-    mastery: null,
-  }
-  db.knowledgePoints.push(node)
-  return node
-})
+route(
+  'GET',
+  '/knowledge-points/search',
+  (ctx) => {
+    const courseId = String(ctx.query.course_id ?? '')
+    if (!courseId) throw new MockM2Error(422, 'invalid_format', 'course_id is required')
+    const course = readableCourse(ctx, courseId)
+    const keyword = (ctx.query.q ?? '').trim().toLowerCase()
+    const limit = Math.min(50, Math.max(1, num(ctx.query.limit, 20)))
+    const items = db.knowledgePoints
+      .filter((kp) => kp.course_id === course.id)
+      .filter(
+        (kp) =>
+          !keyword ||
+          kp.name.toLowerCase().includes(keyword) ||
+          kp.code.toLowerCase().includes(keyword),
+      )
+      .sort(
+        (a, b) =>
+          a.sort_order - b.sort_order || a.code.localeCompare(b.code) || a.id.localeCompare(b.id),
+      )
+      .slice(0, limit)
+      .map(nodeItem)
+    return { items, total: items.length }
+  },
+  true,
+  200,
+  true,
+)
 
-route('PUT', '/knowledge-points/:id', (ctx) => {
-  requireRole(ctx, 'teacher', 'admin')
-  const node = db.knowledgePoints.find((kp) => kp.id === ctx.params.id)
-  if (!node) throw new MockError(404, '知识点不存在')
-  if (ctx.body.name) node.name = String(ctx.body.name)
-  if (ctx.body.description !== undefined) node.description = String(ctx.body.description)
-  if (ctx.body.sort_order !== undefined) node.sort_order = num(ctx.body.sort_order, node.sort_order)
-  return node
-})
+route(
+  'GET',
+  '/knowledge-points/:id/prerequisites',
+  (ctx) => {
+    const node = db.knowledgePoints.find((kp) => kp.id === ctx.params.id)
+    if (!node?.course_id) {
+      throw new MockM2Error(403, 'forbidden', 'knowledge point not found or access denied')
+    }
+    readableCourse(ctx, node.course_id)
+    const items = db.prerequisites
+      .filter((edge) => edge.knowledge_id === node.id)
+      .map((edge) => db.knowledgePoints.find((kp) => kp.id === edge.prerequisite_id))
+      .filter((kp): kp is (typeof db.knowledgePoints)[number] => Boolean(kp))
+      .sort((a, b) => a.code.localeCompare(b.code) || a.id.localeCompare(b.id))
+      .map((kp) => ({ id: kp.id, code: kp.code, name: kp.name }))
+    return { knowledge_point_id: node.id, items }
+  },
+  true,
+  200,
+  true,
+)
 
-route('DELETE', '/knowledge-points/:id', (ctx) => {
-  requireRole(ctx, 'teacher', 'admin')
-  const node = db.knowledgePoints.find((kp) => kp.id === ctx.params.id)
-  if (!node) throw new MockError(404, '知识点不存在')
-  const used = db.questions.filter((question) => question.knowledge_point_id === node.id)
-  if (used.length) {
-    throw new MockError(409, `该知识点被 ${used.length} 道题引用：${used.map((q) => q.code).join('、')}，请先迁移或停用题目`)
-  }
-  if (db.knowledgePoints.some((kp) => kp.parent_id === node.id)) {
-    throw new MockError(409, '该知识点还有子节点，请先删除或移动子节点')
-  }
-  db.knowledgePoints.splice(db.knowledgePoints.indexOf(node), 1)
-  return { ok: true }
-})
+route(
+  'POST',
+  '/knowledge-points',
+  (ctx) => {
+    const user = requireRole(ctx, 'teacher', 'admin')
+    const course = db.courseById(String(ctx.body.course_id ?? ''))
+    if (!course) throw new MockM2Error(403, 'forbidden', 'course not found or access denied')
+    const isOwner = course.owner_id === user.id
+    const isTeacher = db.classes.some(
+      (cls) => cls.course_id === course.id && cls.teacher_id === user.id,
+    )
+    if (!isOwner && !isTeacher && !user.roles.includes('admin')) {
+      throw new MockM2Error(403, 'forbidden', 'course not found or access denied')
+    }
+    const code = String(ctx.body.code ?? '').trim()
+    const name = String(ctx.body.name ?? '').trim()
+    if (!code || !name) {
+      throw new MockM2Error(422, 'invalid_format', 'code and name are required')
+    }
+    const parentId = ctx.body.parent_id ? String(ctx.body.parent_id) : null
+    if (
+      parentId &&
+      !db.knowledgePoints.some((kp) => kp.id === parentId && kp.course_id === course.id)
+    ) {
+      throw new MockM2Error(422, 'invalid_parent', 'parent knowledge point not found in this course', {
+        parent_id: parentId,
+      })
+    }
+    if (db.knowledgePoints.some((kp) => kp.course_id === course.id && kp.code === code)) {
+      throw new MockM2Error(
+        409,
+        'kp_code_exists',
+        'knowledge point code already exists in this course',
+        { kp_code: code },
+      )
+    }
+    const node = {
+      id: db.nextId('kp'),
+      course_id: course.id,
+      parent_id: parentId,
+      code,
+      name,
+      description: String(ctx.body.description ?? ''),
+      sort_order: num(ctx.body.sort_order, 0),
+      mastery: null,
+    }
+    db.knowledgePoints.push(node)
+    return nodeItem(node)
+  },
+  true,
+  201,
+  true,
+)
+
+route(
+  'PUT',
+  '/knowledge-points/:id',
+  (ctx) => {
+    const node = writableKnowledgePoint(ctx, ctx.params.id)
+    if ('parent_id' in ctx.body) {
+      const parentId = ctx.body.parent_id ? String(ctx.body.parent_id) : null
+      if (parentId !== node.parent_id) {
+        if (parentId) {
+          const parent = db.knowledgePoints.find((kp) => kp.id === parentId)
+          if (!parent || parent.course_id !== node.course_id) {
+            throw new MockM2Error(
+              422,
+              'invalid_parent',
+              'parent knowledge point not found in this course',
+              { parent_id: parentId },
+            )
+          }
+          if (knowledgeSubtreeIds(node.id).includes(parentId)) {
+            throw new MockM2Error(422, 'tree_cycle', 'parent change would create a cycle', {
+              knowledge_point_id: node.id,
+              parent_id: parentId,
+            })
+          }
+        }
+        node.parent_id = parentId
+      }
+    }
+    if (ctx.body.name !== undefined) node.name = String(ctx.body.name).trim()
+    if (ctx.body.description !== undefined) node.description = String(ctx.body.description)
+    if (ctx.body.sort_order !== undefined) node.sort_order = num(ctx.body.sort_order, node.sort_order)
+    return nodeItem(node)
+  },
+  true,
+  200,
+  true,
+)
+
+route(
+  'DELETE',
+  '/knowledge-points/:id',
+  (ctx) => {
+    const node = writableKnowledgePoint(ctx, ctx.params.id)
+    const references = knowledgePointReferences(node.id)
+    if (references.length) {
+      throw new MockM2Error(409, 'kp_has_references', 'knowledge point has references', {
+        references,
+      })
+    }
+    for (let index = db.prerequisites.length - 1; index >= 0; index -= 1) {
+      const edge = db.prerequisites[index]
+      if (edge.knowledge_id === node.id || edge.prerequisite_id === node.id) {
+        db.prerequisites.splice(index, 1)
+      }
+    }
+    db.knowledgePoints.splice(db.knowledgePoints.indexOf(node), 1)
+  },
+  true,
+  204,
+  true,
+)
 
 route(
   'POST',
@@ -746,20 +1038,6 @@ route(
   201,
   true,
 )
-
-route('GET', '/knowledge-points', (ctx) => {
-  requireUser(ctx)
-  const keyword = (ctx.query.search ?? '').trim()
-  return db.knowledgePoints
-    .filter((kp) => (keyword ? kp.name.includes(keyword) || kp.code.includes(keyword.toUpperCase()) : true))
-    .map((kp) => ({
-      ...kp,
-      course_name: db.courseById(kp.course_id)?.name ?? '',
-      prerequisites: db.prerequisites
-        .filter((edge) => edge.knowledge_id === kp.id)
-        .map((edge) => ({ id: edge.prerequisite_id, name: kpName(edge.prerequisite_id) })),
-    }))
-})
 
 /* ------------------------------ 题库（M3 契约） ------------------------------ */
 

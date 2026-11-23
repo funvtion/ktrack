@@ -108,6 +108,7 @@ export interface ClassMember {
 
 /* ------------------------------ 课程与知识点 ------------------------------ */
 
+/** 与后端 CourseListItemOut 对齐：列表只返回基础字段，不含统计 */
 export interface Course {
   id: string
   code: string
@@ -115,26 +116,87 @@ export interface Course {
   semester: string
   owner_id: string
   owner_name: string
-  knowledge_count: number
+}
+
+/** 与后端 CourseDetailOut 对齐：详情才带统计与时间 */
+export interface CourseDetail extends Course {
+  knowledge_point_count: number
   question_count: number
   class_count: number
   created_at: string
+  updated_at: string
 }
 
+export interface CourseCreatePayload {
+  code: string
+  name: string
+  semester: string
+}
+
+export interface CourseUpdatePayload {
+  name?: string
+  semester?: string
+}
+
+/** 与后端 KnowledgePointNodeOut/ItemOut 对齐；读取接口不返回 course_id */
 export interface KnowledgePoint {
   id: string
-  course_id: string
+  /** 仅 Mock 内部数据保留；页面不得依赖该字段 */
+  course_id?: string
   parent_id: string | null
   code: string
   name: string
   description: string
   sort_order: number
-  /** 当前学生在该知识点上的掌握度；教师视角为 null */
+  /** 本轮后端不接掌握度，恒为 null；不得伪造 0 */
   mastery: number | null
 }
 
 export interface KnowledgeNode extends KnowledgePoint {
   children: KnowledgeNode[]
+}
+
+/** 与后端 KnowledgePointTreeOut 对齐 */
+export interface KnowledgeTree {
+  course_id: string
+  nodes: KnowledgeNode[]
+}
+
+/** 与后端 KnowledgePointSearchOut 对齐；total 为本次返回条数 */
+export interface KnowledgeSearchResult {
+  items: KnowledgePoint[]
+  total: number
+}
+
+/** 与后端 PrerequisiteRefOut 对齐：直接前驱项 */
+export interface PrerequisiteRef {
+  id: string
+  code: string
+  name: string
+}
+
+/** 与后端 KnowledgePointPrerequisitesOut 对齐：只含直接前驱，不含闭包 */
+export interface KnowledgePointPrerequisites {
+  knowledge_point_id: string
+  items: PrerequisiteRef[]
+}
+
+/** 与后端 KnowledgePointCreateIn 对齐 */
+export interface KnowledgePointCreatePayload {
+  course_id: string
+  code: string
+  name: string
+  description?: string
+  sort_order?: number
+  parent_id?: string | null
+}
+
+/** 与后端 KnowledgePointUpdateIn 对齐：code 不可编辑；parent_id 显式 null 表示移到根 */
+export interface KnowledgePointUpdatePayload {
+  name?: string
+  description?: string
+  sort_order?: number
+  parent_id?: string | null
 }
 
 export interface PrerequisiteEdge {
@@ -151,7 +213,7 @@ export interface PrerequisiteRelation {
   prerequisite_id: string
 }
 
-/** 后端 M2 写接口的稳定业务码（`backend/src/ktrack/api/prerequisites.py`） */
+/** 后端 M2 接口稳定业务码（课程/知识点 CRUD、读取及前驱写入） */
 export type M2ErrorCode =
   | 'invalid_format'
   | 'unauthorized'
@@ -160,6 +222,18 @@ export type M2ErrorCode =
   | 'cross_course'
   | 'duplicate_relation'
   | 'prerequisite_cycle'
+  | 'course_code_exists'
+  | 'course_has_references'
+  | 'kp_code_exists'
+  | 'kp_has_references'
+  | 'invalid_parent'
+  | 'tree_cycle'
+
+/** 删除保护引用计数：类型不合并、不求和 */
+export interface M2ReferenceCount {
+  code: string
+  count: number
+}
 
 /** 与后端 `M2ErrorDetails` 对齐：字段均可选，无附加信息时 `details` 为空对象 */
 export interface M2ErrorDetails {
@@ -172,15 +246,26 @@ export interface M2ErrorDetails {
     type?: string
     [key: string]: unknown
   }[]
-  /** 为后续批量/CSV 写入错误预留：出错行号 */
+  /** 为后续 CSV 写入错误预留：文件行号（与批量 JSON 的 edge_index 分开） */
   line?: number
-  /** 为后续批量/CSV 写入错误预留：拒绝原因 */
+  /** 拒绝原因 */
   reason?: string
   /**
    * 批量写入的出错边下标（0 起）。
    * 业务校验错误必带准确下标；数据库主键兜底冲突无法定位到具体边时为 null。
    */
   edge_index?: number | null
+  /** 课程编码冲突时回传的编码 */
+  course_code?: string
+  /** 知识点编码冲突时回传的编码 */
+  kp_code?: string
+  /** 删除保护：非零引用类型及数量 */
+  references?: M2ReferenceCount[]
+  /** 树环校验涉及的知识点 ID 与新父节点 ID（不生成路径） */
+  knowledge_point_id?: string
+  parent_id?: string | null
+  /** 批量/CSV 请求条数等补充信息 */
+  received?: number
 }
 
 /** 与后端 `M2ErrorBody` 对齐 */
@@ -477,9 +562,4 @@ export interface SystemParams {
 
 export interface AdminUser extends User {
   classes: string[]
-}
-
-export interface KnowledgeSearchItem extends KnowledgePoint {
-  course_name: string
-  prerequisites: { id: string; name: string }[]
 }

@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -107,7 +107,7 @@ async function loadTree(): Promise<void> {
     tree.value = []
     return
   }
-  tree.value = await courseApi.tree(filters.course_id)
+  tree.value = (await courseApi.tree(filters.course_id)).nodes
 }
 
 async function load(): Promise<void> {
