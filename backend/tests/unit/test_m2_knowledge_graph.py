@@ -7,6 +7,7 @@ from ktrack.engine.knowledge_graph import (
     find_batch_prerequisite_cycle,
     find_prerequisite_cycle_path,
     prerequisite_closure,
+    would_create_parent_cycle,
 )
 
 
@@ -49,6 +50,21 @@ def test_descendant_closure_handles_deep_trees_iteratively() -> None:
     children = {node: [node + 1] for node in range(1500)}
 
     assert len(descendant_closure(0, children)) == 1501
+
+
+def test_parent_change_rejects_self_or_descendant_and_allows_other_nodes() -> None:
+    children = {1: [2], 2: [3], 4: []}
+    assert would_create_parent_cycle(1, 1, children)
+    assert would_create_parent_cycle(1, 3, children)
+    assert not would_create_parent_cycle(1, 4, children)
+    assert not would_create_parent_cycle(1, None, children)
+    assert not would_create_parent_cycle(3, 1, children)
+    assert children == {1: [2], 2: [3], 4: []}
+
+
+def test_parent_cycle_detection_terminates_with_existing_cycle() -> None:
+    assert would_create_parent_cycle(1, 2, {1: [2], 2: [1]})
+    assert not would_create_parent_cycle(1, 3, {1: [2], 2: [1]})
 
 
 def test_cycle_path_reports_self_loop() -> None:

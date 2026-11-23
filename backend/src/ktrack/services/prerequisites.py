@@ -12,15 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db.models import KnowledgePoint, KnowledgePointPrerequisite
 from ..engine.knowledge_graph import find_prerequisite_cycle_path
 from . import permissions
-
-
-class PrerequisiteError(Exception):
-    def __init__(self, status_code: int, code: str, message: str, **details: object) -> None:
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-        self.details = details
-        super().__init__(message)
+from .errors import ServiceError as PrerequisiteError
 
 
 def _is_duplicate_edge_error(exc: IntegrityError) -> bool:

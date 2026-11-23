@@ -280,6 +280,11 @@ async def create_class(
     初始邀请码并插入 ``(新 class_id, 创建教师 ID)`` 的授课关联，任一步失败
     全部回滚。建班教师立即成为该班初始授课教师。
     """
+    # 建班新增 classes 引用，与课程删除共用同一把课程锁
+    if not await permissions_service.lock_course(session, course_id=course_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="course not found"
+        )
     course = await session.get(Course, course_id)
     if course is None:
         raise HTTPException(

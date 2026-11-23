@@ -7,6 +7,7 @@ Question 单知识点外键、options/correct_answer 为 JSON dict）。
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -330,3 +331,102 @@ class StatsOut(BaseModel):
     knowledge_point_name: str
     by_difficulty: dict[str, int]
     by_type: dict[str, int]
+
+
+# --- M2 课程与知识点管理（A，2026-11-19 功能包） ---
+
+
+class CourseListItemOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    semester: str
+    owner_id: UUID
+    owner_name: str
+
+
+class CourseListOut(BaseModel):
+    items: list[CourseListItemOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class CourseDetailOut(CourseListItemOut):
+    knowledge_point_count: int
+    question_count: int
+    class_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class CourseCreateIn(BaseModel):
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    semester: str = Field(min_length=1, max_length=32)
+
+
+class CourseUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    semester: str | None = Field(default=None, min_length=1, max_length=32)
+
+
+class KnowledgePointNodeOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    parent_id: UUID | None
+    sort_order: int
+    description: str
+    mastery: float | None = None
+    children: list[KnowledgePointNodeOut] = Field(default_factory=list)
+
+
+class KnowledgePointTreeOut(BaseModel):
+    course_id: UUID
+    nodes: list[KnowledgePointNodeOut]
+
+
+class KnowledgePointItemOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    parent_id: UUID | None
+    sort_order: int
+    description: str
+    mastery: float | None = None
+
+
+class KnowledgePointSearchOut(BaseModel):
+    items: list[KnowledgePointItemOut]
+    total: int
+
+
+class PrerequisiteRefOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+
+
+class KnowledgePointPrerequisitesOut(BaseModel):
+    knowledge_point_id: UUID
+    items: list[PrerequisiteRefOut]
+
+
+class KnowledgePointCreateIn(BaseModel):
+    course_id: UUID
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    sort_order: int = 0
+    parent_id: UUID | None = None
+
+
+class KnowledgePointUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = None
+    sort_order: int | None = None
+    parent_id: UUID | None = None
+
+
+KnowledgePointNodeOut.model_rebuild()

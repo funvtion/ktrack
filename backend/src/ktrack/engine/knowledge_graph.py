@@ -50,6 +50,21 @@ def descendant_closure(
     return found
 
 
+def would_create_parent_cycle(
+    knowledge_id: Node,
+    new_parent_id: Node | None,
+    direct_children: Mapping[Node, Sequence[Node]],
+) -> bool:
+    """判断为节点设置新父节点是否会形成树环。
+
+    将父节点设为自身或当前后代会成环；设为 None 表示移动到根。调用方
+    负责节点存在性、同课程、授权和并发控制；输入只含树边，不含前驱边。
+    """
+    if new_parent_id is None:
+        return False
+    return new_parent_id in descendant_closure(knowledge_id, direct_children)
+
+
 def find_prerequisite_cycle_path(
     knowledge_id: Node,
     new_prerequisite_id: Node,
