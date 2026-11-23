@@ -29,7 +29,7 @@ def _clear_singletons() -> Iterator[None]:
 
 class TestBase:
     def test_metadata_contains_the_frozen_tables(self) -> None:
-        # W1 基线加 M3 测试表、班级授课关系与 M2 前驱关系后共 18 张
+        # W1 基线 + M3 测试表 + 班级授课关系 + M2 前驱关系 + M4 题库审核/组卷发布表，共 25 张
         assert set(Base.metadata.tables) == {
             "attempts",
             "audit_logs",
@@ -42,8 +42,15 @@ class TestBase:
             "knowledge_points",
             "kp_prerequisites",
             "mastery_snapshots",
+            "publication_items",
+            "publication_targets",
+            "publications",
+            "question_change_requests",
+            "question_versions",
             "questions",
             "recommendations",
+            "test_draft_items",
+            "test_drafts",
             "test_questions",
             "tests",
             "user_roles",
