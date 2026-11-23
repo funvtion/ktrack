@@ -66,8 +66,10 @@ const knowledgeOptions = ref<{ id: string; label: string }[]>([])
 
 const canSubmit = computed(() => {
   if (!courseId.value) return false
-  if (form.request_type === 'delete') return Boolean(form.target_question_id)
-  if (form.request_type === 'set_status') return Boolean(form.target_question_id)
+  if (form.request_type === 'delete' || form.request_type === 'set_status') {
+    return Boolean(form.target_question_id) &&
+      (Boolean(form.base_version_no) || Boolean(form.base_content_hash.trim()))
+  }
   if (form.request_type === 'import_batch') return Boolean(form.rowsText.trim())
   if (!form.code.trim() || !form.stem.trim() || !form.knowledge_point_id) return false
   if (form.request_type === 'update') {
