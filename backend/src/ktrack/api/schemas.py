@@ -324,6 +324,9 @@ class ImportResultOut(BaseModel):
     total: int
     created: int
     errors: list[ImportErrorRow]
+    # M4：教师走申请时回传 pending 申请标识（管理员直接导入时这两项为 null）
+    request_id: UUID | None = None
+    status: str | None = None
 
 
 class StatsOut(BaseModel):
@@ -430,3 +433,84 @@ class KnowledgePointUpdateIn(BaseModel):
 
 
 KnowledgePointNodeOut.model_rebuild()
+
+# --- M4 题库变更申请与题目版本（A，2026-11-23 功能包） ---
+
+
+class QuestionRequestCreateIn(BaseModel):
+    """教师提交变更申请。基准二选一：版本号或内容摘要（契约 3.1）。"""
+
+    course_id: UUID
+    request_type: str
+    target_question_id: UUID | None = None
+    base_version_no: int | None = Field(default=None, ge=1)
+    base_content_hash: str | None = Field(default=None, min_length=64, max_length=64)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    # 契约 3.9 的导入申请把行数组放在顶层；与 payload.rows 二者等价
+    rows: list[dict[str, Any]] | None = None
+
+
+class QuestionRequestOut(BaseModel):
+    id: UUID
+    course_id: UUID
+    requester_id: UUID
+    request_type: str
+    status: str
+    target_question_id: UUID | None
+    base_version_no: int | None
+    base_content_hash: str | None
+    payload: dict[str, Any]
+    result_question_id: UUID | None
+    reviewer_id: UUID | None
+    reviewed_at: str | None
+    reject_reason: str | None
+    created_at: str
+    updated_at: str | None
+    # 批准响应附加字段（其他状态为 null / 空列表）
+    result_version_no: int | None = None
+    created_question_ids: list[UUID] = Field(default_factory=list)
+    # import_batch 申请的校验摘要（契约 3.9）；其他类型为 null
+    row_count: int | None = None
+    content_hash: str | None = None
+
+
+class QuestionRequestApproveOut(BaseModel):
+    """批准响应（契约 3.1/3.9 字段全集）。"""
+
+    request_id: UUID
+    status: str
+    result_question_id: UUID | None
+    result_version_no: int | None
+    question_content_hash: str | None
+    question_status: str | None
+    created_question_ids: list[UUID] = Field(default_factory=list)
+    created_count: int = 0
+
+
+class QuestionRequestListOut(BaseModel):
+    items: list[QuestionRequestOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class QuestionRequestRejectIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class QuestionVersionOut(BaseModel):
+    """版本行只暴露摘要与变更字段，不外泄题干/答案内容。"""
+
+    version_no: int
+    content_hash: str
+    changed_fields: list[str]
+    source_request_id: UUID | None
+    created_by: UUID
+    created_at: str
+
+
+class QuestionVersionListOut(BaseModel):
+    question_id: UUID
+    base_version_no: int | None
+    current_content_hash: str
+    items: list[QuestionVersionOut]

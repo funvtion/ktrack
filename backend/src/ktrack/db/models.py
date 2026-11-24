@@ -391,7 +391,11 @@ class AuditLog(Base):
         Index("ix_audit_logs_action_created", "action", "created_at"),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # SQLite 只有 INTEGER PRIMARY KEY 才自增；PostgreSQL 仍是 BIGINT。
+    # 测试与本地 SQLite 运行需要该变体，迁移里的 BIGINT 定义不变。
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
     actor_user_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

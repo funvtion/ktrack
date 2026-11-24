@@ -196,6 +196,27 @@ async def test_multiple_targets_share_one_snapshot(session) -> None:
 
 
 @pytest.mark.asyncio
+async def test_result_snapshot_stays_readable_after_leaving_all_targets(session) -> None:
+    """D 的 A-01 回归：成功提交后退班，本人结果快照仍可读；新提交仍受资格限制。"""
+    publication = await _build_published(session)
+    await session.execute(
+        ClassMember.__table__.delete().where(
+            ClassMember.class_id == CLASS_ID, ClassMember.user_id == STUDENT_ID
+        )
+    )
+    assert not await is_eligible(session, publication_id=publication.id, user_id=STUDENT_ID)
+    with pytest.raises(HTTPException) as grading_denied:
+        await load_for_grading(session, publication_id=publication.id, user_id=STUDENT_ID)
+    assert grading_denied.value.status_code == 403
+    result = await load_for_result(session, publication_id=publication.id, user_id=STUDENT_ID)
+    assert result.publication_id == publication.id
+    assert result.items[0].correct_answer == {"choice": "A"}
+    with pytest.raises(HTTPException) as unknown_denied:
+        await load_for_result(session, publication_id=uuid4(), user_id=STUDENT_ID)
+    assert unknown_denied.value.status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_course_version_and_item_uniqueness_are_enforced(session) -> None:
     publication = await _build_published(session)
     draft_id = publication.draft_id

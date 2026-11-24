@@ -107,7 +107,7 @@ class TestQuestionWritesHoldLock:
     async def test_create_question_locks_course(
         self, client: httpx.AsyncClient, recorder: LockRecorder
     ) -> None:
-        tokens = await _login(client)
+        tokens = await _login(client, "admin_demo")
         resp = await client.post(
             "/api/v1/questions",
             json={
@@ -128,7 +128,7 @@ class TestQuestionWritesHoldLock:
     async def test_soft_delete_question_locks_course(
         self, client: httpx.AsyncClient, recorder: LockRecorder
     ) -> None:
-        tokens = await _login(client)
+        tokens = await _login(client, "admin_demo")
         headers = _auth(tokens)
         qid = await _first_question_id(client, headers)
         resp = await client.delete(f"/api/v1/questions/{qid}", headers=headers)
@@ -138,7 +138,7 @@ class TestQuestionWritesHoldLock:
     async def test_csv_import_locks_course(
         self, client: httpx.AsyncClient, recorder: LockRecorder
     ) -> None:
-        tokens = await _login(client)
+        tokens = await _login(client, "admin_demo")
         csv_body = (
             "code,question_type,stem,knowledge_point_code,options,correct_answer,difficulty\n"
         )
