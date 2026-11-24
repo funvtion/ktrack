@@ -1,0 +1,152 @@
+"""题目内容合规校验（草稿保存与发布前统一使用，A 侧 A/B-02 修正）。
+
+为什么单独一层：M3 的 :func:`ktrack.services.questions.validate_answer` 允许
+``options.choices`` 含空串或重复标识（它只校验"答案属于选项集合"），而 M4 判分
+``g1`` 要求「选项标识非空且互不重复」，否则整卷出现无法判分的题目。
+
+因此本模块给出**发布级**严格校验：
+
+- 选项标识（``options.choices`` 元素）必须是非空字符串，且去首尾空白后互不重复；
+- 答案必须落在选项标识集合内（单选一个、多选非空且不重复）；
+- 判断题答案必须是 JSON bool，填空题答案必须是非空白字符串；
+- 题干非空白，难度在 1～5。
+
+历史题处理（已定）：发布不做任何"猜测修复"。历史题若选项结构不合规，
+教师只能替换该题、或在题库侧走申请修正后重新组卷（草稿不提供 keep），
+因此不会产出"已发布却无法判分"的试卷。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..db.models import QuestionType
+
+_OPTION_TYPES = {
+    QuestionType.SINGLE_CHOICE.value,
+    QuestionType.MULTIPLE_CHOICE.value,
+}
+
+
+def option_labels(question_type: str, options: dict[str, Any] | None) -> tuple[str, ...]:
+    """返回选择题的选项标识；非选择题或结构异常时返回空元组。"""
+    if question_type not in _OPTION_TYPES or not isinstance(options, dict):
+        return ()
+    choices = options.get("choices")
+    if not isinstance(choices, list):
+        return ()
+    return tuple(choice for choice in choices if isinstance(choice, str))
+
+
+def content_reasons(
+    *,
+    question_type: str,
+    stem: str,
+    options: dict[str, Any] | None,
+    correct_answer: dict[str, Any],
+    difficulty: int,
+) -> list[str]:
+    """返回不合规原因码列表；空列表表示该题可安全发布且可判分。
+
+    原因码稳定，供 A 的错误 details 与 D 的断言直接使用，不使用自然语言拼接。
+    """
+    reasons: list[str] = []
+    if question_type not in {member.value for member in QuestionType}:
+        reasons.append("unknown_question_type")
+    if not isinstance(stem, str) or not stem.strip():
+        reasons.append("empty_stem")
+    if not isinstance(difficulty, int) or not 1 <= difficulty <= 5:
+        reasons.append("difficulty_out_of_range")
+
+    if question_type in _OPTION_TYPES:
+        reasons.extend(_option_reasons(options))
+        answer_reasons = (
+            _single_answer_reasons(correct_answer)
+            if question_type == QuestionType.SINGLE_CHOICE.value
+            else _multi_answer_reasons(correct_answer)
+        )
+        reasons.extend(answer_reasons)
+        if not answer_reasons and answer_outside_options(
+            question_type=question_type, options=options, correct_answer=correct_answer
+        ):
+            reasons.append("answer_out_of_choices")
+    elif question_type == QuestionType.TRUE_FALSE.value:
+        if not isinstance(correct_answer, dict) or not isinstance(
+            correct_answer.get("answer"), bool
+        ):
+            reasons.append("answer_not_bool")
+    elif question_type == QuestionType.FILL_BLANK.value:
+        text = (correct_answer or {}).get("text") if isinstance(correct_answer, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            reasons.append("answer_text_blank")
+    return reasons
+
+
+def _option_reasons(options: dict[str, Any] | None) -> list[str]:
+    """选项标识必须非空、互不重复（去首尾空白后比较）。"""
+    if not isinstance(options, dict):
+        return ["options_missing"]
+    choices = options.get("choices")
+    if not isinstance(choices, list):
+        return ["choices_not_list"]
+    if not choices:
+        return ["choices_empty"]
+    reasons: list[str] = []
+    labels: list[str] = []
+    for choice in choices:
+        if not isinstance(choice, str):
+            reasons.append("choice_not_string")
+            continue
+        label = choice.strip()
+        if not label:
+            reasons.append("choice_blank")
+            continue
+        labels.append(label)
+    if len(labels) != len(set(labels)):
+        reasons.append("choice_duplicate")
+    return reasons
+
+
+def _single_answer_reasons(correct_answer: dict[str, Any]) -> list[str]:
+    choice = (correct_answer or {}).get("choice") if isinstance(correct_answer, dict) else None
+    if not isinstance(choice, str):
+        return ["answer_missing"]
+    return []
+
+
+def _multi_answer_reasons(correct_answer: dict[str, Any]) -> list[str]:
+    answers = (correct_answer or {}).get("choices") if isinstance(correct_answer, dict) else None
+    if not isinstance(answers, list):
+        return ["answer_choices_not_list"]
+    if not answers:
+        return ["answer_choices_empty"]
+    reasons: list[str] = []
+    labels: list[str] = []
+    for answer in answers:
+        if not isinstance(answer, str):
+            reasons.append("answer_choice_not_string")
+            continue
+        label = answer.strip()
+        if not label:
+            reasons.append("answer_choice_blank")
+            continue
+        labels.append(label)
+    if len(labels) != len(set(labels)):
+        reasons.append("answer_choice_duplicate")
+    return reasons
+
+
+def answer_outside_options(
+    *, question_type: str, options: dict[str, Any] | None, correct_answer: dict[str, Any]
+) -> bool:
+    """答案是否越出选项集合（去首尾空白后比较）；非选择题恒为 False。"""
+    labels = {label.strip() for label in option_labels(question_type, options)}
+    if not labels:
+        return False
+    if question_type == QuestionType.SINGLE_CHOICE.value:
+        choice = (correct_answer or {}).get("choice")
+        return isinstance(choice, str) and choice.strip() not in labels
+    answers = (correct_answer or {}).get("choices")
+    if not isinstance(answers, list):
+        return False
+    return any(isinstance(answer, str) and answer.strip() not in labels for answer in answers)

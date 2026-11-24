@@ -181,13 +181,10 @@ def _student_item(item: PublicationItem) -> StudentSnapshotItem:
     )
 
 
-async def _load_answerable_snapshot(
-    session: AsyncSession, *, publication_id: UUID, user_id: UUID
+def _answerable_snapshot(
+    publication: Publication, items: list[PublicationItem]
 ) -> PublicationSnapshot:
-    """含答案快照的共用实现：资格复查 → 读发布 → 按题序读快照项。"""
-    await check_submission_eligibility(session, publication_id=publication_id, user_id=user_id)
-    publication = await _load_publication(session, publication_id=publication_id)
-    items = await _load_items(session, publication_id=publication_id)
+    """把发布行与快照项组装成含答案的整卷快照。"""
     return PublicationSnapshot(
         publication_id=publication.id,
         course_id=publication.course_id,
@@ -199,21 +196,44 @@ async def _load_answerable_snapshot(
     )
 
 
+async def _load_answerable_snapshot(
+    session: AsyncSession, *, publication_id: UUID, user_id: UUID
+) -> PublicationSnapshot:
+    """含答案快照的共用实现：资格复查 → 读发布 → 按题序读快照项。"""
+    await check_submission_eligibility(session, publication_id=publication_id, user_id=user_id)
+    publication = await _load_publication(session, publication_id=publication_id)
+    items = await _load_items(session, publication_id=publication_id)
+    return _answerable_snapshot(publication, items)
+
+
 async def load_for_grading(
     session: AsyncSession, *, publication_id: UUID, user_id: UUID
 ) -> PublicationSnapshot:
-    """判分用整卷快照（含答案）；锁内调用，内部复查存在性与目标班资格。"""
+    """判分用整卷快照（含答案）；锁内调用，内部复查存在性与目标班资格。
+
+    新提交必须满足**当前**目标班资格，因此本函数保留资格检查；退班后不再返回快照。
+    """
     return await _load_answerable_snapshot(session, publication_id=publication_id, user_id=user_id)
 
 
 async def load_for_result(
     session: AsyncSession, *, publication_id: UUID, user_id: UUID
 ) -> PublicationSnapshot:
-    """提交成功后本人查看用（含答案与解析）；解析为本期 ``None``，页面显示「暂无解析」。
+    """提交成功后本人查看结果用（含答案与解析），**不检查当前目标班资格**。
 
-    是否"本人已成功提交"由 B 在锁内先判定，本函数只负责快照内容与目标班资格。
+    与 :func:`load_for_grading` 的差别只有资格：学生成功提交后退出全部目标班，
+    仍必须能查看本人既有结果，因此本函数不做目标班资格判定。
+    ``user_id`` 仅用于调用方传参与日志，**不参与归属判定**：调用方必须先在课程锁内
+    确认读取权（本人已成功提交该发布、或为该目标班当前授课教师、或管理员），
+    再调用本函数；否则会把答案暴露给无读取权的人。
+    解析为本期 ``None``，页面显示「暂无解析」。
     """
-    return await _load_answerable_snapshot(session, publication_id=publication_id, user_id=user_id)
+    # 签名保留 user_id 是为了与其余 load_* 一致、便于调用方统一传参；
+    # 归属判定在调用方锁内完成，本函数不使用该值。
+    del user_id
+    publication = await _load_publication(session, publication_id=publication_id)
+    items = await _load_items(session, publication_id=publication_id)
+    return _answerable_snapshot(publication, items)
 
 
 async def load_for_student(
