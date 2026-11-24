@@ -9,6 +9,7 @@ import {
   type StudentPublicationItem,
 } from '@/api'
 import { useSessionStore } from '@/stores/session'
+import { findAttemptByPublication } from '@/utils/attemptLookup'
 import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -43,6 +44,13 @@ const answers = reactive<Record<string, AnswerState>>({})
 const submitting = ref(false)
 const hasPendingKey = ref(false)
 const resultLoading = ref(false)
+let loadGeneration = 0
+let submitGeneration = 0
+let resultGeneration = 0
+
+function currentScope(): string {
+  return `${accountId.value}:${publicationId.value}`
+}
 
 function showError(err: unknown, fallback: string): void {
   const m2 = m2ErrorOf(err)
@@ -197,6 +205,8 @@ function getOrCreateIdempotencyKey(fingerprint: string): string {
 }
 
 async function load(): Promise<void> {
+  const generation = ++loadGeneration
+  const scope = currentScope()
   loading.value = true
   error.value = ''
   if (!session.user?.id) {
@@ -209,33 +219,44 @@ async function load(): Promise<void> {
   hasPendingKey.value = false
   Object.keys(answers).forEach((key) => delete answers[key])
   try {
-    detail.value = await studentPublicationApi.detail(publicationId.value)
+    const data = await studentPublicationApi.detail(publicationId.value)
+    if (generation !== loadGeneration || scope !== currentScope()) return
+    detail.value = data
     detail.value.items.forEach((item) => {
       answers[item.item_id] = {}
     })
     restoreDraft()
   } catch (err) {
+    if (generation !== loadGeneration || scope !== currentScope()) return
     error.value = err instanceof Error ? err.message : '试卷加载失败'
   } finally {
-    loading.value = false
+    if (generation === loadGeneration) loading.value = false
   }
 }
 
 async function openExistingResult(): Promise<void> {
-  if (!session.user?.id) return
+  const userId = session.user?.id
+  if (!userId) return
+  const generation = ++resultGeneration
+  const scope = currentScope()
   resultLoading.value = true
   try {
-    const data = await officialAttemptApi.history(session.user.id, 1, 100)
-    const attempt = data.items.find((item) => item.publication_id === publicationId.value)
+    const attempt = await findAttemptByPublication(
+      (page, size) => officialAttemptApi.history(userId, page, size),
+      publicationId.value,
+      () => generation === resultGeneration && scope === currentScope() && session.user?.id === userId,
+    )
+    if (generation !== resultGeneration || scope !== currentScope() || session.user?.id !== userId) return
     if (!attempt) {
-      ElMessage.info('后端暂未返回该发布版本的成绩，请稍后在正式历史中查看')
+      ElMessage.info('已分页查询全部正式历史，未找到该发布版本的成绩；请稍后重试')
       return
     }
     await router.replace(`/student/official-result/${attempt.attempt_id}`)
   } catch (err) {
+    if (generation !== resultGeneration || scope !== currentScope()) return
     showError(err, '成绩查询失败')
   } finally {
-    resultLoading.value = false
+    if (generation === resultGeneration) resultLoading.value = false
   }
 }
 
@@ -249,6 +270,13 @@ async function submit(): Promise<void> {
     ElMessage.error('上次提交结果未知，已停止用空答案重试；请先查找结果')
     return
   }
+  const generation = ++submitGeneration
+  const scope = currentScope()
+  const keys = {
+    draft: draftKey.value,
+    idem: idemKey.value,
+    payload: payloadKey.value,
+  }
   const hint = missingCount.value
     ? `还有 ${missingCount.value} 题未作答，漏答按未作答处理且不产生 BKT 观测。确认提交？提交后不可修改。`
     : '确认提交本次正式作答？提交后不可修改，每个发布版本只有一次机会。'
@@ -258,6 +286,15 @@ async function submit(): Promise<void> {
       confirmButtonText: '提交',
     })
   } catch {
+    return
+  }
+  // 确认框打开期间可能切换账号/发布；切换后不得继续使用旧操作提交。
+  if (
+    generation !== submitGeneration ||
+    scope !== currentScope() ||
+    !detail.value ||
+    detail.value.submitted
+  ) {
     return
   }
   submitting.value = true
@@ -272,13 +309,16 @@ async function submit(): Promise<void> {
       idempotency_key: key,
       answers: payloadAnswers,
     })
-    localStorage.removeItem(idemKey.value)
-    localStorage.removeItem(payloadKey.value)
-    localStorage.removeItem(draftKey.value)
+    // 旧请求晚到：不能清掉新账号/新发布的草稿，也不能跳转新账号页面。
+    if (generation !== submitGeneration || scope !== currentScope()) return
+    localStorage.removeItem(keys.idem)
+    localStorage.removeItem(keys.payload)
+    localStorage.removeItem(keys.draft)
     hasPendingKey.value = false
     ElMessage.success('提交成功')
     await router.replace(`/student/official-result/${result.attempt_id}`)
   } catch (err) {
+    if (generation !== submitGeneration || scope !== currentScope()) return
     const m2 = m2ErrorOf(err)
     if (m2?.code === 'publication_already_submitted') {
       ElMessage.warning('该发布版本已有正式提交，正在查找本次结果')
@@ -287,13 +327,22 @@ async function submit(): Promise<void> {
     }
     showError(err, '提交失败；答案已保留，可直接重试同一幂等键')
   } finally {
-    submitting.value = false
+    if (generation === submitGeneration) submitting.value = false
   }
 }
 
 watch(answers, () => persistDraft(), { deep: true })
 watch(() => session.user?.id, async (id, previous) => {
-  if (id !== previous) await load()
+  if (id !== previous) {
+    submitGeneration += 1
+    resultGeneration += 1
+    await load()
+  }
+})
+watch(publicationId, async () => {
+  submitGeneration += 1
+  resultGeneration += 1
+  await load()
 })
 
 onMounted(load)

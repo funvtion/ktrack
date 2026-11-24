@@ -8,6 +8,7 @@ import {
   type StudentPublicationSummary,
 } from '@/api'
 import { useSessionStore } from '@/stores/session'
+import { findAttemptByPublication } from '@/utils/attemptLookup'
 import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -20,6 +21,8 @@ const rows = ref<StudentPublicationSummary[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
+const resultLoading = ref(false)
+let resultGeneration = 0
 
 const pendingCount = computed(() => rows.value.filter((row) => row.can_submit && !row.submitted).length)
 
@@ -47,17 +50,27 @@ function start(row: StudentPublicationSummary): void {
 }
 
 async function openResult(row: StudentPublicationSummary): Promise<void> {
-  if (!session.user?.id) return
+  const userId = session.user?.id
+  if (!userId) return
+  const generation = ++resultGeneration
+  resultLoading.value = true
   try {
-    const data = await officialAttemptApi.history(session.user.id, 1, 100)
-    const attempt = data.items.find((item) => item.publication_id === row.publication_id)
+    const attempt = await findAttemptByPublication(
+      (pageNumber, pageSizeNumber) => officialAttemptApi.history(userId, pageNumber, pageSizeNumber),
+      row.publication_id,
+      () => generation === resultGeneration && session.user?.id === userId,
+    )
+    if (generation !== resultGeneration || session.user?.id !== userId) return
     if (!attempt) {
-      ElMessage.info('未找到该发布版本的正式成绩')
+      ElMessage.info('已分页查询全部正式历史，未找到该发布版本的成绩')
       return
     }
     void router.push(`/student/official-result/${attempt.attempt_id}`)
   } catch (err) {
+    if (generation !== resultGeneration || session.user?.id !== userId) return
     showError(err, '成绩查询失败')
+  } finally {
+    if (generation === resultGeneration) resultLoading.value = false
   }
 }
 
