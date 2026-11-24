@@ -727,6 +727,8 @@ class StudentPublicationSummaryOut(BaseModel):
     total_score: float
     submitted: bool
     can_submit: bool
+    # B 已提交时的成绩记录标识（A 只透传，不含答案）；未提交为 null
+    attempt_id: UUID | None = None
 
 
 class StudentPublicationListOut(BaseModel):
@@ -745,4 +747,5 @@ class StudentPublicationOut(BaseModel):
     total_score: float
     submitted: bool
     can_submit: bool
+    attempt_id: UUID | None = None
     items: list[StudentPublicationItemOut]

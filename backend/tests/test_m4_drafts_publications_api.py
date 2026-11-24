@@ -26,6 +26,7 @@ from ktrack.db import Base, get_session
 from ktrack.db.models import Question
 from ktrack.db.seed import CLASS_ID, COURSE_ID, DEMO_PASSWORD, STUDENT_ID, seed_database
 from ktrack.main import app
+from ktrack.services import publications as publication_service
 
 DRAFT_URL = "/api/v1/test-drafts"
 PUB_URL = "/api/v1/publications"
@@ -740,3 +741,54 @@ async def test_student_scope_errors_for_unknown_and_teacher(
 
     teacher_role = await client.get(f"{STUDENT_PUB_URL}/{published['id']}", headers=teacher)
     assert teacher_role.status_code == 403, teacher_role.text
+
+
+@pytest.mark.asyncio
+async def test_student_status_uses_b_submission_service_when_present(
+    env: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B 的 official_attempts 合并进来后，A 的学生列表/详情直接透传其结论。"""
+    client, _factory = env
+    admin = await _headers(client, "admin_demo")
+    teacher = await _headers(client, "teacher_demo")
+    student = await _headers(client, "student_demo")
+    await _published_questions(client, admin, count=2)
+    preview = await _preview(client, teacher, count=2)
+    published = await _publish(
+        client, teacher, await _create_draft(client, teacher, _draft_items(preview))
+    )
+    attempt_id = UUID("90000000-0000-0000-0000-000000000001")
+
+    class FakeAttempts:
+        async def list_submission_status(
+            self, _session: AsyncSession, *, user_id: UUID, publication_ids: list[UUID]
+        ) -> dict[UUID, dict[str, Any]]:
+            assert isinstance(user_id, UUID)
+            return {
+                publication_id: {
+                    "submitted": True,
+                    "can_submit": False,
+                    "attempt_id": attempt_id,
+                }
+                for publication_id in publication_ids
+            }
+
+    monkeypatch.setattr(publication_service, "official_attempts_service", FakeAttempts())
+
+    listed = await client.get(STUDENT_PUB_URL, headers=student)
+    assert listed.status_code == 200, listed.text
+    entry = listed.json()["items"][0]
+    assert entry["submitted"] is True
+    assert entry["can_submit"] is False
+    assert entry["attempt_id"] == str(attempt_id)
+
+    detail = await client.get(f"{STUDENT_PUB_URL}/{published['id']}", headers=student)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["submitted"] is True
+    assert body["can_submit"] is False
+    assert body["attempt_id"] == str(attempt_id)
+    keys: set[str] = set()
+    _keys_recursive(body, keys)
+    assert not (SECRET_KEYS & keys)

@@ -38,10 +38,10 @@ from . import publication_snapshot as snapshot_service
 from . import test_drafts as drafts_service
 from .audit import write_audit
 
-try:  # B 的提交状态服务（M4 契约 3.6 归属 B）；未落地时按"未提交"处理
-    from . import submissions as submissions_service  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover
-    submissions_service = None
+try:  # B 的提交状态服务（M4 契约 3.6 归属 B，MR #23 交付于 official_attempts）
+    from . import official_attempts as official_attempts_service  # type: ignore[attr-defined]
+except ImportError:  # pragma: no cover - A 分支单测里 B 模块可能不存在
+    official_attempts_service = None
 from .errors import ServiceError
 
 __all__ = [
@@ -63,13 +63,31 @@ def _money(value: Decimal) -> str:
 
 async def _submission_status(
     session: AsyncSession, *, user_id: UUID, publication_ids: list[UUID]
-) -> dict[UUID, bool]:
-    """已提交状态；归属 B 的服务函数，未接入时按"未提交"处理（A 只负责拼接）。"""
-    if submissions_service is None:
-        return dict.fromkeys(publication_ids, False)
-    return await submissions_service.list_submission_status(
+) -> dict[UUID, dict[str, Any]]:
+    """提交状态汇总（归属 B）：归一化为 ``submitted`` / ``can_submit`` / ``attempt_id``。
+
+    ``official_attempts.list_submission_status`` 返回的是每发布一项的字典；
+    B 模块尚未进入本分支（代码未合并）时按"未提交、资格待 A 侧自查"兜底，
+    保证 A 的列表与详情在单分支联调时也能工作。``can_submit`` 为 ``None``
+    表示"B 未给结论"，由调用方用 ``is_eligible`` 兜底。
+    """
+    if official_attempts_service is None:
+        return {
+            publication_id: {"submitted": False, "can_submit": None, "attempt_id": None}
+            for publication_id in publication_ids
+        }
+    raw = await official_attempts_service.list_submission_status(
         session, user_id=user_id, publication_ids=publication_ids
     )
+    normalized: dict[UUID, dict[str, Any]] = {}
+    for publication_id in publication_ids:
+        entry = raw.get(publication_id) or {}
+        normalized[publication_id] = {
+            "submitted": bool(entry.get("submitted", False)),
+            "can_submit": entry.get("can_submit"),
+            "attempt_id": entry.get("attempt_id"),
+        }
+    return normalized
 
 
 async def publish(
@@ -371,9 +389,14 @@ async def list_student_publications(
     )
     items_out = []
     for publication in rows:
-        eligible = await snapshot_service.is_eligible(
-            session, publication_id=publication.id, user_id=user_id
-        )
+        entry = status.get(publication.id, {})
+        submitted = bool(entry.get("submitted", False))
+        can_submit = entry.get("can_submit")
+        if can_submit is None:
+            eligible = await snapshot_service.is_eligible(
+                session, publication_id=publication.id, user_id=user_id
+            )
+            can_submit = eligible and not submitted
         items_out.append(
             {
                 "publication_id": publication.id,
@@ -383,8 +406,9 @@ async def list_student_publications(
                 "published_at": publication.published_at,
                 "question_count": publication.question_count,
                 "total_score": _money(publication.total_score),
-                "submitted": status.get(publication.id, False),
-                "can_submit": eligible and not status.get(publication.id, False),
+                "submitted": submitted,
+                "can_submit": bool(can_submit),
+                "attempt_id": entry.get("attempt_id"),
             }
         )
     return {"items": items_out, "total": total, "page": page, "page_size": page_size}
@@ -398,6 +422,11 @@ async def get_student_publication(
         session, publication_id=publication_id, user_id=user_id
     )
     status = await _submission_status(session, user_id=user_id, publication_ids=[publication_id])
+    entry = status.get(publication_id, {})
+    submitted = bool(entry.get("submitted", False))
+    can_submit = entry.get("can_submit")
+    if can_submit is None:
+        can_submit = not submitted
     return {
         "publication_id": snapshot.publication_id,
         "title": snapshot.title,
@@ -405,8 +434,9 @@ async def get_student_publication(
         "version_no": snapshot.version_no,
         "question_count": len(snapshot.items),
         "total_score": _money(snapshot.total_score),
-        "submitted": status.get(publication_id, False),
-        "can_submit": not status.get(publication_id, False),
+        "submitted": submitted,
+        "can_submit": bool(can_submit),
+        "attempt_id": entry.get("attempt_id"),
         "items": [
             {
                 "item_id": item.item_id,
