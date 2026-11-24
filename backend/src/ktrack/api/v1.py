@@ -16,9 +16,11 @@ from . import (
     courses,
     knowledge_points,
     prerequisites,
+    publications,
     question_requests,
     questions,
     teaching,
+    test_drafts,
     tests,
 )
 from .schemas import ReplayIn, ReplayOut
@@ -30,6 +32,8 @@ router.include_router(courses.router)
 router.include_router(knowledge_points.router)
 router.include_router(questions.router)
 router.include_router(question_requests.router)
+router.include_router(test_drafts.router)
+router.include_router(publications.router)
 router.include_router(tests.router)
 router.include_router(prerequisites.router)
 router.include_router(teaching.router)

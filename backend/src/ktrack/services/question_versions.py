@@ -17,19 +17,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import Question, QuestionVersion
-from .question_content import content_hash
+from .question_content import content_snapshot, hash_for_question
 
 
 def current_hash(question: Question) -> str:
     """题目**当前**内容摘要（不读版本表，历史题也有值）。"""
-    return content_hash(
-        question_type=question.question_type,
-        stem=question.stem,
-        options=question.options,
-        correct_answer=question.correct_answer,
-        difficulty=question.difficulty,
-        knowledge_point_id=question.knowledge_point_id,
-    )
+    return hash_for_question(question)
 
 
 async def latest_version_no(session: AsyncSession, *, question_id: UUID) -> int | None:
@@ -61,12 +54,7 @@ async def append_version(
         question_id=question.id,
         course_id=question.course_id,
         version_no=(latest or 0) + 1,
-        question_type=question.question_type,
-        stem=question.stem,
-        options=question.options,
-        correct_answer=question.correct_answer,
-        difficulty=question.difficulty,
-        knowledge_point_id=question.knowledge_point_id,
+        **content_snapshot(question),
         content_hash=current_hash(question),
         changed_fields=list(changed_fields),
         source_request_id=source_request_id,

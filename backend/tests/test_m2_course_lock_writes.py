@@ -213,9 +213,7 @@ class TestMembershipWritesHoldLock:
         )
         assert created.status_code == 201, created.text
         class_id = created.json()["id"]
-        invite = await client.post(
-            f"/api/v1/classes/{class_id}/invite-codes", headers=admin
-        )
+        invite = await client.post(f"/api/v1/classes/{class_id}/invite-codes", headers=admin)
         assert invite.status_code == 201, invite.text
         recorder.calls.clear()
 

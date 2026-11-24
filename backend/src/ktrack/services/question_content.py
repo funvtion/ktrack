@@ -182,6 +182,34 @@ _FULL_CONTENT_FIELDS: tuple[str, ...] = (
 CONTENT_FIELDS: tuple[str, ...] = _FULL_CONTENT_FIELDS
 
 
+def content_snapshot(question: Any) -> dict[str, Any]:
+    """题目六个内容字段的字典（版本行与摘要共用同一口径）。"""
+    return {
+        "question_type": question.question_type,
+        "stem": question.stem,
+        "options": question.options,
+        "correct_answer": question.correct_answer,
+        "difficulty": question.difficulty,
+        "knowledge_point_id": question.knowledge_point_id,
+    }
+
+
+def hash_for_question(question: Any) -> str:
+    """题目当前内容摘要（跑库对象也行，只读六个内容字段）。"""
+    return content_hash(**content_snapshot(question))
+
+
+def reasons_for_question(question: Any) -> list[str]:
+    """题目内容合规原因码（空列表表示可发布）。"""
+    return content_reasons(
+        question_type=question.question_type,
+        stem=question.stem,
+        options=question.options,
+        correct_answer=question.correct_answer,
+        difficulty=question.difficulty,
+    )
+
+
 def content_hash(
     *,
     question_type: str,
