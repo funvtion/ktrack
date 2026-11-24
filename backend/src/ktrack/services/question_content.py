@@ -6,8 +6,9 @@
 
 因此本模块给出**发布级**严格校验：
 
-- 选项标识（``options.choices`` 元素）必须是非空字符串，且去首尾空白后互不重复；
-- 答案必须落在选项标识集合内（单选一个、多选非空且不重复）；
+- 选项标识（``options.choices`` 元素）必须是非空、无首尾空白的字符串，且互不重复；
+- 答案必须**逐字符等于**选项标识原始元素（单选一个、多选非空且不重复），
+  与 B 的 ``g1`` 判分、C 的提交值口径（快照原始字符串）统一；
 - 判断题答案必须是 JSON bool，填空题答案必须是非空白字符串；
 - 题干非空白，难度在 1～5。
 
@@ -86,7 +87,12 @@ def content_reasons(
 
 
 def _option_reasons(options: dict[str, Any] | None) -> list[str]:
-    """选项标识必须非空、互不重复（去首尾空白后比较）。"""
+    """选项标识必须非空、无首尾空白、互不重复（与 B 的 g1 判分精确匹配口径一致）。
+
+    A/B-02 收紧：此前"去空白后比较"会放行 ``"A "`` 这类标识，而判分按快照原始字符串
+    精确比对会把它判成非法快照，导致同一份试卷 A 认合法、B 认无法判分。现在发布级
+    要求标识等于自身 ``strip()`` 结果，答案也必须逐字符等于原始标识。
+    """
     if not isinstance(options, dict):
         return ["options_missing"]
     choices = options.get("choices")
@@ -104,7 +110,10 @@ def _option_reasons(options: dict[str, Any] | None) -> list[str]:
         if not label:
             reasons.append("choice_blank")
             continue
-        labels.append(label)
+        if label != choice:
+            reasons.append("choice_not_trimmed")
+            continue
+        labels.append(choice)
     if len(labels) != len(set(labels)):
         reasons.append("choice_duplicate")
     return reasons
@@ -114,6 +123,8 @@ def _single_answer_reasons(correct_answer: dict[str, Any]) -> list[str]:
     choice = (correct_answer or {}).get("choice") if isinstance(correct_answer, dict) else None
     if not isinstance(choice, str):
         return ["answer_missing"]
+    if choice != choice.strip():
+        return ["answer_not_trimmed"]
     return []
 
 
@@ -133,7 +144,10 @@ def _multi_answer_reasons(correct_answer: dict[str, Any]) -> list[str]:
         if not label:
             reasons.append("answer_choice_blank")
             continue
-        labels.append(label)
+        if label != answer:
+            reasons.append("answer_not_trimmed")
+            continue
+        labels.append(answer)
     if len(labels) != len(set(labels)):
         reasons.append("answer_choice_duplicate")
     return reasons
@@ -142,17 +156,17 @@ def _multi_answer_reasons(correct_answer: dict[str, Any]) -> list[str]:
 def answer_outside_options(
     *, question_type: str, options: dict[str, Any] | None, correct_answer: dict[str, Any]
 ) -> bool:
-    """答案是否越出选项集合（去首尾空白后比较）；非选择题恒为 False。"""
-    labels = {label.strip() for label in option_labels(question_type, options)}
+    """答案是否越出选项集合（原始字符串精确比较）；非选择题恒为 False。"""
+    labels = set(option_labels(question_type, options))
     if not labels:
         return False
     if question_type == QuestionType.SINGLE_CHOICE.value:
         choice = (correct_answer or {}).get("choice")
-        return isinstance(choice, str) and choice.strip() not in labels
+        return isinstance(choice, str) and choice not in labels
     answers = (correct_answer or {}).get("choices")
     if not isinstance(answers, list):
         return False
-    return any(isinstance(answer, str) and answer.strip() not in labels for answer in answers)
+    return any(isinstance(answer, str) and answer not in labels for answer in answers)
 
 
 _FULL_CONTENT_FIELDS: tuple[str, ...] = (

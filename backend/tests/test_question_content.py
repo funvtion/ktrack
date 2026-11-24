@@ -74,7 +74,7 @@ def test_blank_choice_labels_are_rejected(choices: list[str]) -> None:
     assert "choice_blank" in reasons
 
 
-@pytest.mark.parametrize("choices", [["A", "A"], ["A", " A"], ["A", "B", "A"]])
+@pytest.mark.parametrize("choices", [["A", "A"], ["A", "B", "A"]])
 def test_duplicate_choice_labels_are_rejected(choices: list[str]) -> None:
     reasons = content_reasons(
         question_type="single_choice",
@@ -84,6 +84,60 @@ def test_duplicate_choice_labels_are_rejected(choices: list[str]) -> None:
         difficulty=2,
     )
     assert "choice_duplicate" in reasons
+
+
+@pytest.mark.parametrize("choices", [["A ", "B"], [" A", "B"], ["A. 金星 ", "B. 火星"]])
+def test_whitespace_option_labels_are_rejected(choices: list[str]) -> None:
+    """A/B-02 收紧：快照原始标识带首尾空白时判分无法精确匹配，发布级必须拒绝。"""
+    reasons = content_reasons(
+        question_type="single_choice",
+        stem="题干",
+        options={"choices": choices},
+        correct_answer={"choice": choices[0]},
+        difficulty=2,
+    )
+    assert "choice_not_trimmed" in reasons
+
+
+def test_single_choice_answer_with_whitespace_is_rejected() -> None:
+    """选项合法但答案带尾随空白：判分按原始字符串精确比对会判错，必须拒绝。"""
+    reasons = content_reasons(
+        question_type="single_choice",
+        stem="题干",
+        options={"choices": ["A", "B"]},
+        correct_answer={"choice": "A "},
+        difficulty=2,
+    )
+    assert "answer_not_trimmed" in reasons
+    assert answer_outside_options(
+        question_type="single_choice",
+        options={"choices": ["A", "B"]},
+        correct_answer={"choice": "A "},
+    )
+
+
+def test_multiple_choice_answer_with_whitespace_is_rejected() -> None:
+    reasons = content_reasons(
+        question_type="multiple_choice",
+        stem="题干",
+        options={"choices": ["A", "B", "C"]},
+        correct_answer={"choices": ["A", " B"]},
+        difficulty=2,
+    )
+    assert "answer_not_trimmed" in reasons
+
+
+def test_answer_matches_raw_label_without_trim_drift() -> None:
+    """原先"去空白后比较"会放行（选项 "A " 与答案 "A"），现在两侧都不通过。"""
+    reasons = content_reasons(
+        question_type="single_choice",
+        stem="题干",
+        options={"choices": ["A ", "B"]},
+        correct_answer={"choice": "A"},
+        difficulty=2,
+    )
+    assert "choice_not_trimmed" in reasons
+    assert "answer_out_of_choices" in reasons
 
 
 def test_answer_outside_labels_is_rejected() -> None:

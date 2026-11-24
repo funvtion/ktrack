@@ -15,6 +15,7 @@ from uuid import UUID
 import httpx
 import pytest
 from pytest_asyncio import fixture as async_fixture
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -24,6 +25,7 @@ from ktrack.db.models import (
     Course,
     KnowledgePoint,
     Question,
+    QuestionChangeRequest,
 )
 from ktrack.db.models import (
     Test as _AssessmentTest,
@@ -39,6 +41,7 @@ from ktrack.db.seed import (
     seed_database,
 )
 from ktrack.main import app
+from ktrack.services import question_requests as question_requests_service
 
 KP_LINEAR = UUID("40000000-0000-0000-0000-000000000002")
 TEACHER_WRITE_DETAIL = "teacher write requires question request"
@@ -777,3 +780,108 @@ async def test_student_has_no_access_to_request_list(
         QUESTION_REQUEST_URL, params={"course_id": str(COURSE_ID)}, headers=student
     )
     assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_locked_reload_sees_concurrent_status_change(
+    env: tuple[httpx.AsyncClient, async_sessionmaker],
+) -> None:
+    """A2-01 根因：锁内重读必须绕开 ORM 身份映射缓存，看到数据库当前状态。
+
+    并发批准/驳回曾双双返回 200：同一会话先 ``session.get`` 读了 pending，锁后再次
+    ``session.get`` 命中缓存仍返回 pending，pending 检查因此失效。
+    """
+    client, factory = env
+    teacher = await _headers(client, "teacher_demo")
+    admin = await _headers(client, "admin_demo")
+    created = await client.post(
+        QUESTION_REQUEST_URL,
+        json={
+            "course_id": str(COURSE_ID),
+            "request_type": "create",
+            "payload": _content("M4-RACE-1"),
+        },
+        headers=teacher,
+    )
+    assert created.status_code == 201, created.text
+    request_id = UUID(created.json()["id"])
+
+    async with factory() as session:
+        cached = await session.get(QuestionChangeRequest, request_id)
+        assert cached.status is not None and cached.status == "pending"
+        # 模拟另一条审核路径在锁内完成并提交
+        # ``synchronize_session=False``：不把这条 UPDATE 回灌到会话内的对象，
+        # 才能真实模拟"缓存里仍是 pending、数据库已 approved"的并发场景。
+        await session.execute(
+            update(QuestionChangeRequest)
+            .where(QuestionChangeRequest.id == request_id)
+            .values(status="approved")
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+        fresh = await question_requests_service._get_request_row(
+            session, request_id=request_id, for_update=True
+        )
+        assert fresh.status == "approved"
+
+    # 端到端：已批准的申请再驳回必须 409，且不产生成功审核审计
+    rejected = await client.post(
+        f"{QUESTION_REQUEST_URL}/{request_id}/reject",
+        json={"reason": "并发落败"},
+        headers=admin,
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "request_already_reviewed"
+    assert rejected.json()["error"]["details"]["status"] == "approved"
+
+    detail = await client.get(f"{QUESTION_REQUEST_URL}/{request_id}", headers=teacher)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "approved"
+
+
+@pytest.mark.asyncio
+async def test_batch_approve_conflict_details_carry_question_code(
+    env: tuple[httpx.AsyncClient, async_sessionmaker],
+) -> None:
+    """A2-02：批次批准遇到编码冲突时，error.details 必须带冲突题编码，且整批回滚。"""
+    client, _factory = env
+    teacher = await _headers(client, "teacher_demo")
+    admin = await _headers(client, "admin_demo")
+    csv = (
+        "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\n"
+        "fill_blank,M4-BATCH-1,批次第一行,LINEAR,,2,1\n"
+        "fill_blank,M4-BATCH-2,批次第二行,LINEAR,,2,1\n"
+    ).encode()
+
+    resp = await client.post(
+        "/api/v1/questions/import",
+        files={"file": ("questions.csv", csv, "text/csv")},
+        data={"course_id": str(COURSE_ID)},
+        headers=teacher,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["created"] == 0
+    assert body["errors"] == []
+    request_id = body["request_id"]
+
+    # 待审期间管理员正式创建同码题，制造批准期冲突
+    await _admin_question(client, admin, code="M4-BATCH-2")
+
+    approved = await client.post(f"{QUESTION_REQUEST_URL}/{request_id}/approve", headers=admin)
+    assert approved.status_code == 409, approved.text
+    error = approved.json()["error"]
+    assert error["code"] == "code_conflict"
+    assert error["details"]["question_code"] == "M4-BATCH-2"
+
+    # 整批回滚：第一行未落库，申请仍 pending
+    listed = await client.get(
+        "/api/v1/questions",
+        params={"course_id": str(COURSE_ID), "code": "M4-BATCH-1"},
+        headers=teacher,
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["total"] == 0
+    detail = await client.get(f"{QUESTION_REQUEST_URL}/{request_id}", headers=teacher)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "pending"

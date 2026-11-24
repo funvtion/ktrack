@@ -173,8 +173,22 @@ async def _prepare_content_payload(
     return model.model_dump(mode="json")
 
 
-async def _get_request_row(session: AsyncSession, *, request_id: UUID) -> QuestionChangeRequest:
-    row = await session.get(QuestionChangeRequest, request_id)
+async def _get_request_row(
+    session: AsyncSession, *, request_id: UUID, for_update: bool = False
+) -> QuestionChangeRequest:
+    """读取申请行；``for_update=True`` 时强制从数据库重读（不命中身份映射缓存）。
+
+    A2-01 修正：并发批准与驳回曾出现"双方都读到 pending"——同一会话内 ``session.get``
+    命中身份映射返回加锁前的旧对象，锁后的 pending 检查因此失效，落败请求仍返回 200
+    并覆盖状态。锁内重读必须 ``populate_existing``（PG 下同时取行锁），
+    让状态判断发生在数据库当前值之上。
+    """
+    row = await session.get(
+        QuestionChangeRequest,
+        request_id,
+        populate_existing=for_update,
+        with_for_update=for_update,
+    )
     if row is None:
         _fail(404, "request_not_found", "question request not found")
     return row
@@ -184,7 +198,9 @@ async def _target_question(session: AsyncSession, *, row: QuestionChangeRequest)
     """锁内重读目标题：必须存在、未软删、且属于申请所在课程。"""
     if row.target_question_id is None:
         _fail(422, "invalid_request_payload", "target question required")
-    question = await session.get(Question, row.target_question_id)
+    question = await session.get(
+        Question, row.target_question_id, populate_existing=True, with_for_update=True
+    )
     if question is None or question.is_deleted:
         _fail(404, "question_not_found", "question not found")
     if question.course_id != row.course_id:
@@ -598,7 +614,7 @@ async def withdraw_request(
     if row.requester_id != requester_id:
         _fail(403, "forbidden", "question request not accessible")
     await _lock_course(session, course_id=row.course_id)
-    fresh = await _get_request_row(session, request_id=request_id)
+    fresh = await _get_request_row(session, request_id=request_id, for_update=True)
     if fresh.status != QuestionRequestStatus.PENDING.value:
         _fail(
             409,
@@ -631,7 +647,7 @@ async def reject_request(
         _fail(422, "invalid_reject_reason", "reject reason required")
     row = await _get_request_row(session, request_id=request_id)
     await _lock_course(session, course_id=row.course_id)
-    fresh = await _get_request_row(session, request_id=request_id)
+    fresh = await _get_request_row(session, request_id=request_id, for_update=True)
     if fresh.status != QuestionRequestStatus.PENDING.value:
         _fail(409, "request_already_reviewed", "request is no longer pending", status=fresh.status)
     fresh.status = QuestionRequestStatus.REJECTED.value
@@ -656,7 +672,7 @@ async def approve_request(
     """管理员批准：锁内复查基准 → 写入正式题 + 追加版本 → 同事务标记 approved。"""
     row = await _get_request_row(session, request_id=request_id)
     await _lock_course(session, course_id=row.course_id)
-    fresh = await _get_request_row(session, request_id=request_id)
+    fresh = await _get_request_row(session, request_id=request_id, for_update=True)
     if fresh.status != QuestionRequestStatus.PENDING.value:
         _fail(409, "request_already_reviewed", "request is no longer pending", status=fresh.status)
     try:
@@ -830,6 +846,9 @@ async def _apply_request(
     created: list[UUID] = []
     for raw in rows:
         model = _payload_model(row.course_id, raw)
+        await _ensure_code_free(session, course_id=row.course_id, code=model.code)
+        # A2-02：锁内先按编码预检，命中即给结构化 details（question_code），
+        # 不依赖下层 ``question code taken in course`` 的 HTTPException 兜底转换（那里拿不到编码）。
         question, _version_no = await questions_service.create_question_with_version(
             session,
             course_id=row.course_id,
