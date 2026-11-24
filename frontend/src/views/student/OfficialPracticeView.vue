@@ -30,8 +30,11 @@ const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const publicationId = computed(() => String(route.params.id))
-const draftKey = computed(() => `ktrack.m4.draft.${publicationId.value}`)
-const idemKey = computed(() => `ktrack.m4.idem.${publicationId.value}`)
+const accountId = computed(() => session.user?.id ?? '')
+const storagePrefix = computed(() => `ktrack.m4.${accountId.value}.${publicationId.value}`)
+const draftKey = computed(() => `${storagePrefix.value}.draft`)
+const idemKey = computed(() => `${storagePrefix.value}.idem`)
+const payloadKey = computed(() => `${storagePrefix.value}.payload`)
 
 const loading = ref(true)
 const error = ref('')
@@ -70,20 +73,26 @@ function hasAnswer(answer: AnswerState | undefined): boolean {
     Boolean(answer.text?.trim())
 }
 
-function persistDraft(): void {
-  if (!detail.value || detail.value.submitted) return
+function persistDraft(force = false): void {
+  if (!detail.value || detail.value.submitted || !accountId.value) return
   const saved: Record<string, AnswerState> = {}
   detail.value.items.forEach((item) => {
     const answer = answers[item.item_id]
     if (hasAnswer(answer)) saved[item.item_id] = answer
   })
+  const hasSaved = Object.keys(saved).length > 0
+  const hasExistingDraft = localStorage.getItem(draftKey.value) !== null
+  // 全卷漏答也是合法提交：只在提交时强制落一个 {} 草稿；
+  // 普通空页面不要凭空创建草稿，否则无法区分“答案丢失”和“本来就没答”。
+  if (!hasSaved && !force && !hasExistingDraft) return
   localStorage.setItem(draftKey.value, JSON.stringify(saved))
 }
 
 function restoreDraft(): void {
-  if (!detail.value) return
+  if (!detail.value || !accountId.value) return
   const raw = localStorage.getItem(draftKey.value)
-  if (raw) {
+  let hasDraft = raw !== null
+  if (raw !== null) {
     try {
       const saved = JSON.parse(raw) as Record<string, AnswerState>
       detail.value.items.forEach((item) => {
@@ -98,10 +107,11 @@ function restoreDraft(): void {
       })
     } catch {
       localStorage.removeItem(draftKey.value)
+      hasDraft = false
     }
   }
-  hasPendingKey.value = Boolean(localStorage.getItem(idemKey.value)) &&
-    !Object.values(answers).some(hasAnswer)
+  // 只要存在草稿（包括 {}），同键重试就仍是原载荷；没有草稿才是答案已丢失。
+  hasPendingKey.value = Boolean(localStorage.getItem(idemKey.value)) && !hasDraft
 }
 
 function answerOf(item: StudentPublicationItem): AnswerState {
@@ -142,20 +152,57 @@ function buildAnswers(): { item_id: string; answer: Record<string, unknown> }[] 
   return result
 }
 
-function idempotencyKey(): string {
-  const storageKey = `ktrack.m4.idem.${publicationId.value}`
-  const existing = localStorage.getItem(storageKey)
-  if (existing) return existing
-  const created = typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `m4-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  localStorage.setItem(storageKey, created)
-  return created
+function canonicalAnswer(answer: Record<string, unknown>): Record<string, unknown> {
+  if ('choice' in answer) return { choice: String(answer.choice) }
+  if ('choices' in answer) {
+    const choices = Array.isArray(answer.choices) ? answer.choices.map(String) : []
+    return { choices: [...choices].sort() }
+  }
+  if ('answer' in answer) return { answer: Boolean(answer.answer) }
+  return { text: String(answer.text ?? '').trim() }
+}
+
+function payloadFingerprint(payload: { item_id: string; answer: Record<string, unknown> }[]): string {
+  const normalized = payload
+    .map((item) => ({ item_id: item.item_id, answer: canonicalAnswer(item.answer) }))
+    .sort((left, right) => left.item_id.localeCompare(right.item_id))
+  return JSON.stringify({ publication_id: publicationId.value, answers: normalized })
+}
+
+function getOrCreateIdempotencyKey(fingerprint: string): string {
+  let key = localStorage.getItem(idemKey.value)
+  const storedFingerprint = localStorage.getItem(payloadKey.value)
+  // 同一幂等键只能绑定第一次提交的载荷；答案变化后必须换新键，
+  // 否则响应丢失后编辑答案会变成“同键异请求”。
+  if (key && storedFingerprint && storedFingerprint !== fingerprint) {
+    localStorage.removeItem(idemKey.value)
+    localStorage.removeItem(payloadKey.value)
+    key = null
+  }
+  if (!key) {
+    key = typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `m4-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    localStorage.setItem(idemKey.value, key)
+  }
+  if (!localStorage.getItem(payloadKey.value)) {
+    localStorage.setItem(payloadKey.value, fingerprint)
+  }
+  return key
 }
 
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
+  if (!session.user?.id) {
+    error.value = '登录状态已失效，请重新登录'
+    loading.value = false
+    return
+  }
+  // 切换账号时先清除上一个账号的界面与草稿，再加载本账号数据。
+  detail.value = null
+  hasPendingKey.value = false
+  Object.keys(answers).forEach((key) => delete answers[key])
   try {
     detail.value = await studentPublicationApi.detail(publicationId.value)
     detail.value.items.forEach((item) => {
@@ -209,26 +256,40 @@ async function submit(): Promise<void> {
     return
   }
   submitting.value = true
-  persistDraft()
+  const payloadAnswers = buildAnswers()
+  const fingerprint = payloadFingerprint(payloadAnswers)
+  const key = getOrCreateIdempotencyKey(fingerprint)
+  // 全卷漏答时也要留下 {} 草稿，保证刷新后同键重试仍是同一载荷。
+  persistDraft(true)
   try {
     const result = await officialAttemptApi.submit({
       publication_id: publicationId.value,
-      idempotency_key: idempotencyKey(),
-      answers: buildAnswers(),
+      idempotency_key: key,
+      answers: payloadAnswers,
     })
     localStorage.removeItem(idemKey.value)
+    localStorage.removeItem(payloadKey.value)
     localStorage.removeItem(draftKey.value)
     hasPendingKey.value = false
     ElMessage.success('提交成功')
     await router.replace(`/student/official-result/${result.attempt_id}`)
   } catch (err) {
+    const m2 = m2ErrorOf(err)
+    if (m2?.code === 'publication_already_submitted') {
+      ElMessage.warning('该发布版本已有正式提交，正在查找本次结果')
+      await openExistingResult()
+      return
+    }
     showError(err, '提交失败；答案已保留，可直接重试同一幂等键')
   } finally {
     submitting.value = false
   }
 }
 
-watch(answers, persistDraft, { deep: true })
+watch(answers, () => persistDraft(), { deep: true })
+watch(() => session.user?.id, async (id, previous) => {
+  if (id !== previous) await load()
+})
 
 onMounted(load)
 </script>
