@@ -89,6 +89,6 @@ async def assign_role(
     _admin: CurrentUser = Depends(require_roles("admin")),
 ) -> UserOut:
     data = await auth_service.assign_role(
-        session, target_user_id=parse_uuid(user_id), role=payload.role
+        session, target_user_id=parse_uuid(user_id), role=payload.role, actor_id=_admin.user_id
     )
     return UserOut(**data)

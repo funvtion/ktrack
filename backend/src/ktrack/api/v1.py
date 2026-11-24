@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 
 from ..engine.bkt import BKTParams, predict_correct, replay_matrix
 from . import (
+    admin,
     auth,
     classes,
     courses,
@@ -28,6 +29,7 @@ from .schemas import ReplayIn, ReplayOut
 
 router = APIRouter()
 router.include_router(auth.router)
+router.include_router(admin.router)
 router.include_router(classes.router)
 router.include_router(courses.router)
 router.include_router(knowledge_points.router)

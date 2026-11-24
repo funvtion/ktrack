@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { adminApi, type AdminUser, type Role } from '@/api'
+import { useRouter } from 'vue-router'
+import { adminApi, type Role } from '@/api'
+import type { AdminUserRow as AdminUser } from '@/api/adminTypes'
+import { useSessionStore } from '@/stores/session'
 import { formatDate, roleLabel, roleOptions, roleTagType } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -12,10 +15,15 @@ const rows = ref<AdminUser[]>([])
 const total = ref(0)
 const page = ref(1)
 const size = ref(10)
+const changingId = ref('')
+const session = useSessionStore()
+const router = useRouter()
+let requestId = 0
 
 const filters = reactive({ keyword: '', role: '' })
 
 async function load(): Promise<void> {
+  const currentRequest = ++requestId
   loading.value = true
   error.value = ''
   try {
@@ -25,12 +33,13 @@ async function load(): Promise<void> {
       keyword: filters.keyword || undefined,
       role: (filters.role || undefined) as Role | undefined,
     })
+    if (currentRequest !== requestId) return
     rows.value = result.items
     total.value = result.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '用户列表加载失败'
+    if (currentRequest === requestId) error.value = err instanceof Error ? err.message : '用户列表加载失败'
   } finally {
-    loading.value = false
+    if (currentRequest === requestId) loading.value = false
   }
 }
 
@@ -44,10 +53,10 @@ function roleText(role: Role): string {
 
 async function changeRole(user: AdminUser, value: unknown): Promise<void> {
   const role = String(value) as Role
-  if (!role || user.roles.includes(role)) return
+  if (changingId.value || !role || (user.roles.length === 1 && user.roles[0] === role)) return
   try {
     await ElMessageBox.confirm(
-      `将「${user.display_name}」的角色改为「${roleLabel[role]}」？该用户下次请求即按新角色鉴权，菜单与可访问接口会立刻变化。`,
+      `将「${user.display_name}」的全部现有角色替换为「${roleLabel[role]}」？该用户下次请求即按新角色鉴权。${user.id === session.user?.id ? '你正在修改自己的角色，将离开管理员页面。' : ''}`,
       '调整角色',
       { type: 'warning', confirmButtonText: '确认调整' },
     )
@@ -55,11 +64,21 @@ async function changeRole(user: AdminUser, value: unknown): Promise<void> {
     return
   }
   try {
-    await adminApi.setRole(user.id, role)
-    user.roles = [role]
+    changingId.value = user.id
+    const updated = await adminApi.setRole(user.id, role)
+    user.roles = updated.roles
     ElMessage.success('角色已更新')
+    if (user.id === session.user?.id) {
+      await session.fetchMe()
+      await router.replace('/courses')
+    } else {
+      page.value = 1
+      await load()
+    }
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '更新失败')
+  } finally {
+    changingId.value = ''
   }
 }
 
@@ -159,7 +178,8 @@ onMounted(load)
               <el-select
                 :model-value="row.roles[0]"
                 size="small"
-                :disabled="!row.is_active"
+                :disabled="!row.is_active || Boolean(changingId)"
+                :loading="changingId === row.id"
                 @change="changeRole(row, $event)"
               >
                 <el-option v-for="item in roleOptions" :key="item.value" :label="item.label" :value="item.value" />

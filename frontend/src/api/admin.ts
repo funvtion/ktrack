@@ -1,5 +1,6 @@
 import { download, get, post, put } from './http'
-import type { AdminStats, AdminUser, AuditLog, Page, Role, SystemParams } from './types'
+import type { Page, Role, SystemParams } from './types'
+import type { AdminAuditLog, AdminBasicStats, AdminRoleResult, AdminUserRow } from './adminTypes'
 
 export interface AuditQuery {
   page?: number
@@ -18,11 +19,11 @@ export interface ImportReport {
 
 export const adminApi = {
   users: (query: { page?: number; size?: number; keyword?: string; role?: Role } = {}) =>
-    get<Page<AdminUser>>('/users', { ...query }),
-  setRole: (userId: string, role: Role) => put<AdminUser>(`/users/${userId}/role`, { role }),
+    get<Page<AdminUserRow>>('/users', { ...query }),
+  setRole: (userId: string, role: Role) => put<AdminRoleResult>(`/users/${userId}/role`, { role }),
 
-  stats: () => get<AdminStats>('/admin/stats'),
-  auditLogs: (query: AuditQuery = {}) => get<Page<AuditLog>>('/admin/audit-logs', { ...query }),
+  stats: () => get<AdminBasicStats>('/admin/stats'),
+  auditLogs: (query: AuditQuery = {}) => get<Page<AdminAuditLog>>('/admin/audit-logs', { ...query }),
   params: () => get<SystemParams>('/admin/params'),
   updateParams: (payload: Partial<SystemParams>) => put<SystemParams>('/admin/params', payload),
 
