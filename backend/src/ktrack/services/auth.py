@@ -14,9 +14,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, insert, literal, select, true, update
+from sqlalchemy import delete, func, insert, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.expression import ColumnElement
 
 from ..core.config import get_settings
@@ -270,6 +271,91 @@ async def _issue_invite(
     return InviteCode(code=code, class_id=class_id, expires_at=expires_at, is_active=True)
 
 
+async def list_classes(
+    session: AsyncSession,
+    *,
+    actor_id: UUID,
+    roles: list[str],
+    course_id: UUID | None = None,
+) -> list[dict[str, object]]:
+    """按当前用户权限范围列出班级（A3-06，供发布页选择目标班）。
+
+    管理员看全部；教师只看自己在本班有 ``class_teachers`` 关系的班；学生只看自己
+    加入的班。``course_id`` 只是收窄范围，不给无权限课程开口子——越权课程返回空列表，
+    不返回 403 也不泄漏班级是否存在。
+    """
+    member_alias = aliased(ClassMember)
+    stmt = (
+        select(
+            ClassGroup.id,
+            ClassGroup.course_id,
+            Course.name,
+            ClassGroup.teacher_id,
+            User.display_name,
+            ClassGroup.name,
+            func.count(ClassMember.user_id),
+            ClassGroup.created_at,
+        )
+        .join(Course, Course.id == ClassGroup.course_id)
+        .join(User, User.id == ClassGroup.teacher_id)
+        .outerjoin(ClassMember, ClassMember.class_id == ClassGroup.id)
+        .group_by(
+            ClassGroup.id,
+            ClassGroup.course_id,
+            Course.name,
+            ClassGroup.teacher_id,
+            User.display_name,
+            ClassGroup.name,
+            ClassGroup.created_at,
+        )
+        .order_by(ClassGroup.created_at, ClassGroup.name)
+    )
+    if course_id is not None:
+        stmt = stmt.where(ClassGroup.course_id == course_id)
+    if "admin" not in roles:
+        if "teacher" in roles:
+            stmt = stmt.where(
+                select(ClassTeacher.class_id)
+                .where(
+                    ClassTeacher.class_id == ClassGroup.id,
+                    ClassTeacher.teacher_id == actor_id,
+                )
+                .exists()
+            )
+        else:
+            stmt = stmt.where(
+                select(member_alias.class_id)
+                .where(
+                    member_alias.class_id == ClassGroup.id,
+                    member_alias.user_id == actor_id,
+                )
+                .exists()
+            )
+    rows = await session.execute(stmt)
+    return [
+        {
+            "id": class_id,
+            "course_id": row_course_id,
+            "course_name": course_name,
+            "teacher_id": teacher_id,
+            "teacher_name": teacher_name,
+            "name": name,
+            "member_count": int(member_count),
+            "created_at": created_at,
+        }
+        for (
+            class_id,
+            row_course_id,
+            course_name,
+            teacher_id,
+            teacher_name,
+            name,
+            member_count,
+            created_at,
+        ) in rows
+    ]
+
+
 async def create_class(
     session: AsyncSession, *, teacher_id: UUID, course_id: UUID, name: str, is_admin: bool = False
 ) -> dict:
@@ -360,7 +446,27 @@ async def create_invite_code(
 
 
 async def join_class(session: AsyncSession, *, code: str, user_id: UUID) -> dict:
-    invite = await session.get(InviteCode, code)
+    """入班：锁外定位课程 → 持课程锁 → 锁内重读邀请码与成员关系。
+
+    契约第 7 节（D-C04）：入班与发布、提交共用同一线性化点 ``lock_course``，
+    避免"入班/退班"与"发布/提交资格校验"交错产生不一致。锁内用
+    ``populate_existing`` 重读，确保判定基于数据库当前值而不是会话缓存。
+    """
+    invite = await session.get(InviteCode, code, populate_existing=True)
+    if invite is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
+        )
+    course_id = await session.scalar(
+        select(ClassGroup.course_id).where(ClassGroup.id == invite.class_id)
+    )
+    if course_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
+        )
+    if not await permissions_service.lock_course(session, course_id=course_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="course unavailable")
+    invite = await session.get(InviteCode, code, populate_existing=True, with_for_update=True)
     if invite is None or not invite.is_active or _as_utc(invite.expires_at) < _now():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
@@ -395,6 +501,13 @@ async def remove_member(
     匹配 0 行并 403，成员关系不变（D 复验 `after-final-read` 交错）。
     """
     group = await session.get(ClassGroup, class_id)
+    if group is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
+    # 契约第 7 节（D-C04）：退班与发布、提交共用课程锁线性化点。
+    # 锁内用 populate_existing 重读班级，保证"刚退班"与"提交资格校验"不会交错。
+    if not await permissions_service.lock_course(session, course_id=group.course_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="course unavailable")
+    group = await session.get(ClassGroup, class_id, populate_existing=True, with_for_update=True)
     if group is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
     if not is_admin and not await permissions_service.is_class_teacher(

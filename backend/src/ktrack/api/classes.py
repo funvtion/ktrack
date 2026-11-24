@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, get_current_user, require_roles
 from ..db import get_session
-from ..db.models import ClassTeacher, RoleName, UserRole
+from ..db.models import ClassGroup, ClassTeacher, RoleName, UserRole
 from ..services import auth as auth_service
 from ..services import permissions as permissions_service
 from .common import parse_uuid
 from .schemas import (
     ClassCreateIn,
     ClassOut,
+    ClassSummaryOut,
     ClassTeacherAddIn,
     ClassTeacherOut,
     InviteCodeOut,
@@ -22,6 +25,25 @@ from .schemas import (
 )
 
 router = APIRouter()
+
+
+@router.get(
+    "/classes",
+    response_model=list[ClassSummaryOut],
+    summary="班级列表（管理员全量，教师按授课关系，学生按所在班）",
+)
+async def list_classes(
+    course_id: UUID | None = Query(default=None),
+    session: AsyncSession = Depends(get_session),
+    current: CurrentUser = Depends(get_current_user),
+) -> list[ClassSummaryOut]:
+    data = await auth_service.list_classes(
+        session,
+        actor_id=current.user_id,
+        roles=list(current.roles),
+        course_id=course_id,
+    )
+    return [ClassSummaryOut(**row) for row in data]
 
 
 @router.post(
@@ -113,6 +135,22 @@ async def revoke_invite_code(
 # ================================================================ A-R3 班级授课教师管理
 
 
+async def _lock_class_course(session: AsyncSession, *, class_uuid: UUID) -> None:
+    """授课关系增删前持课程锁（契约第 7 节，D-C04）。
+
+    锁前经班级定位 ``classes.course_id``；班级不存在 404，课程行不存在 403（不探测）。
+    授权仍由 ``add_class_teacher`` / ``remove_class_teacher`` 内嵌的同权条件写兜底，
+    课程锁只提供与入退班、发布、提交一致的线性化点。
+    """
+    course_id = await session.scalar(
+        select(ClassGroup.course_id).where(ClassGroup.id == class_uuid)
+    )
+    if course_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
+    if not await permissions_service.lock_course(session, course_id=course_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="course unavailable")
+
+
 async def _class_teacher_manager(
     session: AsyncSession, *, class_id: str, actor: CurrentUser
 ) -> None:
@@ -143,6 +181,7 @@ async def add_class_teacher(
 ) -> ClassTeacherOut:
     await _class_teacher_manager(session, class_id=class_id, actor=teacher)
     class_uuid = parse_uuid(class_id)
+    await _lock_class_course(session, class_uuid=class_uuid)
     role = await session.scalar(
         select(UserRole.role).where(
             UserRole.user_id == payload.teacher_id, UserRole.role == RoleName.TEACHER.value
@@ -181,6 +220,7 @@ async def remove_class_teacher(
 ) -> None:
     await _class_teacher_manager(session, class_id=class_id, actor=teacher)
     class_uuid = parse_uuid(class_id)
+    await _lock_class_course(session, class_uuid=class_uuid)
     target_uuid = parse_uuid(teacher_id)
     removed = await permissions_service.remove_class_teacher(
         session,

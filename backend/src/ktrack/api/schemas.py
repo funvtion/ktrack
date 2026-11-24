@@ -108,6 +108,19 @@ class ClassOut(BaseModel):
     invite_code: str  # REQ-M1-005：建班即生成初始邀请码（评审 P2-13）
 
 
+class ClassSummaryOut(BaseModel):
+    """班级列表项（C 的 ``ClassGroup``）：按当前用户权限范围返回。"""
+
+    id: UUID
+    course_id: UUID
+    course_name: str
+    teacher_id: UUID
+    teacher_name: str
+    name: str
+    member_count: int
+    created_at: datetime
+
+
 class JoinClassIn(BaseModel):
     code: str = Field(min_length=6, max_length=6)
 
@@ -514,3 +527,238 @@ class QuestionVersionListOut(BaseModel):
     base_version_no: int | None
     current_content_hash: str
     items: list[QuestionVersionOut]
+
+
+# ---------------------------------------------------------------- M4 草稿与发布
+
+
+class DraftItemIn(BaseModel):
+    """草稿项入参：来源题 + 预览时拿到的摘要 + 分值（契约 3.3）。"""
+
+    source_question_id: UUID
+    expected_content_hash: str = Field(min_length=1, max_length=128)
+    score: float = Field(gt=0)
+
+
+class DraftPreviewIn(BaseModel):
+    course_id: UUID
+    quota_spec: dict[str, Any]
+
+
+class DraftPreviewItemOut(BaseModel):
+    source_question_id: UUID
+    source_version_no: int | None
+    content_hash: str
+    question_type: str
+    stem: str
+    options: dict[str, Any] | None
+    correct_answer: dict[str, Any]
+    difficulty: int
+    knowledge_point_id: UUID
+
+
+class DraftPreviewOut(BaseModel):
+    items: list[DraftPreviewItemOut]
+    total_count: int
+    conflict_reason: str | None
+    shortfalls: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DraftCreateIn(BaseModel):
+    course_id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    quota_spec: dict[str, Any] | None = None
+    items: list[DraftItemIn] = Field(min_length=1)
+
+
+class DraftUpdateIn(BaseModel):
+    expected_revision: int = Field(ge=0)
+    title: str | None = Field(default=None, max_length=200)
+    quota_spec: dict[str, Any] | None = None
+    items: list[DraftItemIn] = Field(min_length=1)
+
+
+class DraftItemOut(BaseModel):
+    item_id: UUID
+    position: int
+    source_question_id: UUID
+    base_version_no: int | None
+    base_content_hash: str
+    question_type: str
+    stem: str
+    options: dict[str, Any] | None
+    correct_answer: dict[str, Any]
+    difficulty: int
+    knowledge_point_id: UUID
+    score: str
+
+
+class DraftSummaryOut(BaseModel):
+    id: UUID
+    course_id: UUID
+    title: str
+    status: str
+    revision: int
+    question_count: int
+    total_score: str
+
+
+class DraftOut(DraftSummaryOut):
+    quota_spec: dict[str, Any] | None
+    items: list[DraftItemOut]
+
+
+class DraftListOut(BaseModel):
+    items: list[DraftSummaryOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class DraftDiffEntryOut(BaseModel):
+    item_id: UUID
+    position: int
+    source_question_id: UUID
+    kind: str
+    changed_fields: list[str] = Field(default_factory=list)
+    base: dict[str, Any]
+    current: dict[str, Any] | None
+
+
+class DraftDiffOut(BaseModel):
+    draft_id: UUID
+    revision: int
+    has_changes: bool
+    items: list[DraftDiffEntryOut]
+
+
+class DraftSyncIn(BaseModel):
+    expected_revision: int = Field(ge=0)
+    resolution: str = Field(pattern=r"^refresh$")
+    item_ids: list[UUID] | None = None
+
+
+class DraftSyncOut(BaseModel):
+    draft_id: UUID
+    revision: int
+    resolution: str
+    affected_count: int
+
+
+class PublicationCreateIn(BaseModel):
+    """发布请求：草稿版本 + 目标班（契约 3.5）。"""
+
+    draft_id: UUID
+    expected_revision: int = Field(ge=0)
+    class_ids: list[UUID] = Field(min_length=1)
+
+
+class PublicationTargetOut(BaseModel):
+    class_id: UUID
+    class_name: str | None
+
+
+class PublicationOut(BaseModel):
+    id: UUID
+    course_id: UUID
+    title: str
+    version_no: int
+    question_count: int
+    total_score: str
+    grading_version: str
+    content_hash: str
+    published_at: datetime
+    targets: list[PublicationTargetOut]
+
+
+class PublicationSummaryOut(BaseModel):
+    id: UUID
+    title: str
+    version_no: int
+    question_count: int
+    total_score: str
+    published_at: datetime
+    target_count: int
+
+
+class PublicationListOut(BaseModel):
+    items: list[PublicationSummaryOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class PublicationPublisherOut(BaseModel):
+    id: UUID
+    display_name: str | None
+
+
+class PublicationDetailItemOut(BaseModel):
+    item_id: UUID
+    position: int
+    question_type: str
+    stem: str
+    options: dict[str, Any] | None
+    correct_answer: dict[str, Any]
+    knowledge_point_id: UUID
+    difficulty: int
+    score: str
+
+
+class PublicationDetailOut(BaseModel):
+    id: UUID
+    course_id: UUID
+    title: str
+    version_no: int
+    publisher: PublicationPublisherOut
+    published_at: datetime
+    question_count: int
+    total_score: str
+    grading_version: str
+    targets: list[PublicationTargetOut]
+    items: list[PublicationDetailItemOut]
+
+
+class StudentPublicationItemOut(BaseModel):
+    """提交前学生可见题目：**刻意不含** ``correct_answer`` / ``explanation``。"""
+
+    item_id: UUID
+    position: int
+    question_type: str
+    stem: str
+    options: dict[str, Any] | None
+    score: str
+
+
+class StudentPublicationSummaryOut(BaseModel):
+    publication_id: UUID
+    title: str
+    course_id: UUID
+    version_no: int
+    published_at: datetime
+    question_count: int
+    total_score: str
+    submitted: bool
+    can_submit: bool
+    # B 已提交时的成绩记录标识（A 只透传，不含答案）；未提交为 null
+    attempt_id: UUID | None = None
+
+
+class StudentPublicationListOut(BaseModel):
+    items: list[StudentPublicationSummaryOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class StudentPublicationOut(BaseModel):
+    publication_id: UUID
+    title: str
+    course_id: UUID
+    version_no: int
+    question_count: int
+    total_score: str
+    submitted: bool
+    can_submit: bool
+    attempt_id: UUID | None = None
+    items: list[StudentPublicationItemOut]
