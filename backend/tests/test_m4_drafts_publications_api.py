@@ -230,6 +230,7 @@ async def _outsider_teacher(
                 is_active=True,
             )
         )
+        await session.flush()
         session.add(UserRole(user_id=user_id, role="teacher"))
         if in_demo_class:
             session.add(ClassTeacher(class_id=CLASS_ID, teacher_id=user_id, created_by=TEACHER_ID))

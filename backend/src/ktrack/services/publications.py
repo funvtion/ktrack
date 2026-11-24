@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 from decimal import Decimal
+from importlib import import_module
+from types import ModuleType
 from typing import Any, NoReturn
 from uuid import UUID
 
@@ -38,12 +40,15 @@ from . import publication_snapshot as snapshot_service
 from . import question_versions as version_service
 from . import test_drafts as drafts_service
 from .audit import write_audit
-
-try:  # B 的提交状态服务（M4 契约 3.6 归属 B，MR #23 交付于 official_attempts）
-    from . import official_attempts as official_attempts_service  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover - A 分支单测里 B 模块可能不存在
-    official_attempts_service = None
 from .errors import ServiceError
+
+official_attempts_service: ModuleType | None
+try:  # B 的提交状态服务（M4 契约 3.6 归属 B，MR #23 交付于 official_attempts）
+    official_attempts_service = import_module(".official_attempts", package=__package__)
+except ModuleNotFoundError as exc:  # pragma: no cover - A 分支可能尚无 B 模块
+    if exc.name != f"{__package__}.official_attempts":
+        raise
+    official_attempts_service = None
 
 __all__ = [
     "publish",

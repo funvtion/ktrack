@@ -300,6 +300,37 @@ async def test_m4_blank_submission_retries_without_observations(m4: M4Fixture) -
         assert not (await session.scalars(select(BKTParameterVersion.id))).all()
 
 
+async def test_m4_student_publications_show_the_real_saved_submission(m4: M4Fixture) -> None:
+    path = f"{API}/student/publications"
+    before = await m4.client.get(f"{path}/{m4.publication_id}", headers=STUDENT)
+    assert before.status_code == 200, before.text
+    assert before.json()["submitted"] is False
+    assert before.json()["can_submit"] is True
+    assert before.json()["attempt_id"] is None
+    response = await m4.client.post(
+        f"{API}/attempts",
+        headers=STUDENT,
+        json={
+            "publication_id": str(m4.publication_id),
+            "idempotency_key": "real-student-status",
+            "answers": [],
+        },
+    )
+    assert response.status_code == 201, response.text
+    saved_id = response.json()["attempt_id"]
+    detail = await m4.client.get(f"{path}/{m4.publication_id}", headers=STUDENT)
+    listing = await m4.client.get(path, headers=STUDENT)
+    assert detail.status_code == 200, detail.text
+    assert listing.status_code == 200, listing.text
+    row = next(
+        item for item in listing.json()["items"] if item["publication_id"] == str(m4.publication_id)
+    )
+    for entry in (detail.json(), row):
+        assert entry["submitted"] is True
+        assert entry["can_submit"] is False
+        assert entry["attempt_id"] == saved_id
+
+
 async def test_m4_result_rechecks_teacher_scope_after_course_lock(
     m4: M4Fixture,
     monkeypatch: pytest.MonkeyPatch,
