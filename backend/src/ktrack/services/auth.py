@@ -360,7 +360,27 @@ async def create_invite_code(
 
 
 async def join_class(session: AsyncSession, *, code: str, user_id: UUID) -> dict:
-    invite = await session.get(InviteCode, code)
+    """入班：锁外定位课程 → 持课程锁 → 锁内重读邀请码与成员关系。
+
+    契约第 7 节（D-C04）：入班与发布、提交共用同一线性化点 ``lock_course``，
+    避免"入班/退班"与"发布/提交资格校验"交错产生不一致。锁内用
+    ``populate_existing`` 重读，确保判定基于数据库当前值而不是会话缓存。
+    """
+    invite = await session.get(InviteCode, code, populate_existing=True)
+    if invite is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
+        )
+    course_id = await session.scalar(
+        select(ClassGroup.course_id).where(ClassGroup.id == invite.class_id)
+    )
+    if course_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
+        )
+    if not await permissions_service.lock_course(session, course_id=course_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="course unavailable")
+    invite = await session.get(InviteCode, code, populate_existing=True, with_for_update=True)
     if invite is None or not invite.is_active or _as_utc(invite.expires_at) < _now():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="invalid or expired invite code"
@@ -395,6 +415,13 @@ async def remove_member(
     匹配 0 行并 403，成员关系不变（D 复验 `after-final-read` 交错）。
     """
     group = await session.get(ClassGroup, class_id)
+    if group is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
+    # 契约第 7 节（D-C04）：退班与发布、提交共用课程锁线性化点。
+    # 锁内用 populate_existing 重读班级，保证"刚退班"与"提交资格校验"不会交错。
+    if not await permissions_service.lock_course(session, course_id=group.course_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="course unavailable")
+    group = await session.get(ClassGroup, class_id, populate_existing=True, with_for_update=True)
     if group is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="class not found")
     if not is_admin and not await permissions_service.is_class_teacher(
