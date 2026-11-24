@@ -230,6 +230,7 @@ async def _outsider_teacher(
                 is_active=True,
             )
         )
+        # 先写入角色和授课关系共同引用的 User。
         await session.flush()
         session.add(UserRole(user_id=user_id, role="teacher"))
         if in_demo_class:

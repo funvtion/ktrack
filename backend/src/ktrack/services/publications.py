@@ -17,8 +17,7 @@ from __future__ import annotations
 import hashlib
 from decimal import Decimal
 from importlib import import_module
-from types import ModuleType
-from typing import Any, NoReturn
+from typing import Any, NoReturn, Protocol, cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -42,13 +41,26 @@ from . import test_drafts as drafts_service
 from .audit import write_audit
 from .errors import ServiceError
 
-official_attempts_service: ModuleType | None
-try:  # B 的提交状态服务（M4 契约 3.6 归属 B，MR #23 交付于 official_attempts）
-    official_attempts_service = import_module(".official_attempts", package=__package__)
-except ModuleNotFoundError as exc:  # pragma: no cover - A 分支可能尚无 B 模块
-    if exc.name != f"{__package__}.official_attempts":
-        raise
-    official_attempts_service = None
+
+class _SubmissionStatusService(Protocol):
+    """发布服务调用的 B 提交状态接口。"""
+
+    async def list_submission_status(
+        self, session: AsyncSession, *, user_id: UUID, publication_ids: list[UUID]
+    ) -> dict[UUID, dict[str, Any]]: ...
+
+
+def _load_submission_status_service() -> _SubmissionStatusService | None:
+    """加载 B 的提交状态服务，兼容尚未合入 B 的分支。"""
+    try:
+        return cast(_SubmissionStatusService, import_module(".official_attempts", __package__))
+    except ModuleNotFoundError as exc:  # pragma: no cover - 独立检出的可选依赖
+        if exc.name != f"{__package__}.official_attempts":
+            raise
+        return None
+
+
+official_attempts_service = _load_submission_status_service()
 
 __all__ = [
     "publish",
