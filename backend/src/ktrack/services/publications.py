@@ -252,10 +252,22 @@ async def list_publications(
     course_id: UUID,
     actor_id: UUID,
     actor_roles: list[str],
+    status_filter: str | None,
     page: int,
     page_size: int,
 ) -> dict[str, Any]:
-    """教师本人在本课已发布试卷列表；管理员可查全部课程。"""
+    """教师本人在本课已发布试卷列表；管理员可查全部课程。
+
+    发布即生效、没有草稿态发布行，因此 ``status`` 只接受 ``published``（契约 3.5），
+    其他取值明确报错而不是静默忽略筛选条件。
+    """
+    if status_filter is not None and status_filter != "published":
+        _fail(
+            422,
+            "invalid_format",
+            "status filter only supports published",
+            status=status_filter,
+        )
     if "admin" not in actor_roles:
         await permissions_service.ensure_course_teacher(
             session, teacher_id=actor_id, course_id=course_id

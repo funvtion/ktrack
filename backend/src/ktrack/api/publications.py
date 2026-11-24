@@ -56,6 +56,7 @@ async def create_publication(
 @router.get("/publications", response_model=PublicationListOut, summary="已发布试卷列表")
 async def list_publications(
     course_id: UUID,
+    status_filter: str | None = Query(default=None, alias="status"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
@@ -66,6 +67,7 @@ async def list_publications(
         course_id=course_id,
         actor_id=current.user_id,
         actor_roles=list(current.roles),
+        status_filter=status_filter,
         page=page,
         page_size=page_size,
     )

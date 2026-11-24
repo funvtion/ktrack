@@ -425,6 +425,16 @@ async def test_second_publication_in_same_course_increments_version(
     assert body["total"] == 2
     assert body["items"][0]["target_count"] == 1
 
+    published_only = await client.get(
+        f"{PUB_URL}?course_id={COURSE_ID}&status=published", headers=teacher
+    )
+    assert published_only.status_code == 200, published_only.text
+    assert published_only.json()["total"] == 2
+
+    bad_status = await client.get(f"{PUB_URL}?course_id={COURSE_ID}&status=draft", headers=teacher)
+    assert bad_status.status_code == 422, bad_status.text
+    assert bad_status.json()["error"]["code"] == "invalid_format"
+
 
 @pytest.mark.asyncio
 async def test_publish_outdated_draft_returns_409(
