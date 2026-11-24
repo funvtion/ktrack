@@ -231,6 +231,9 @@ async def _outsider_teacher(
             )
         )
         session.add(UserRole(user_id=user_id, role="teacher"))
+        # 真实 PostgreSQL 先检查父表外键：先把 users / user_roles 落库，
+        # 再插 class_teachers，避免同批未排序 flush 撞子表外键（D 报告指出的夹具移植问题）。
+        await session.flush()
         if in_demo_class:
             session.add(ClassTeacher(class_id=CLASS_ID, teacher_id=user_id, created_by=TEACHER_ID))
         await session.commit()

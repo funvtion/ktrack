@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import hashlib
 from decimal import Decimal
-from typing import Any, NoReturn
+from importlib import import_module
+from typing import Any, NoReturn, Protocol, cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -38,12 +39,36 @@ from . import publication_snapshot as snapshot_service
 from . import question_versions as version_service
 from . import test_drafts as drafts_service
 from .audit import write_audit
-
-try:  # B 的提交状态服务（M4 契约 3.6 归属 B，MR #23 交付于 official_attempts）
-    from . import official_attempts as official_attempts_service  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover - A 分支单测里 B 模块可能不存在
-    official_attempts_service = None
 from .errors import ServiceError
+
+
+class _SubmissionStatusService(Protocol):
+    """B 提供的提交状态接口（MR #23，``official_attempts.list_submission_status``）。
+
+    只声明 A 实际调用的那一个方法；A 不复制 B 的实现，也不把 B 的类型收窄成
+    ``Module``/``None`` 的联合。
+    """
+
+    async def list_submission_status(
+        self, session: AsyncSession, *, user_id: UUID, publication_ids: list[UUID]
+    ) -> dict[UUID, dict[str, Any]]: ...
+
+
+def _load_submission_status_service() -> _SubmissionStatusService | None:
+    """运行时可选加载 B 的服务（A 单分支不存在，A/B 组合存在）。
+
+    不能用 ``try: from . import official_attempts``：组合后 mypy 会把该名字推断成
+    ``Module``，兜底的 ``None`` 赋值不兼容、``type: ignore`` 又变成未使用，单分支绿
+    组合红（D 组合门禁 G-01）。这里用 importlib 取模块再 ``cast`` 到协议，两种检出
+    下类型都是 ``_SubmissionStatusService | None``。
+    """
+    try:
+        return cast(_SubmissionStatusService, import_module(".official_attempts", __package__))
+    except ModuleNotFoundError:  # pragma: no cover - 仅 A 单分支触发
+        return None
+
+
+official_attempts_service = _load_submission_status_service()
 
 __all__ = [
     "publish",
