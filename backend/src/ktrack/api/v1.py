@@ -15,6 +15,7 @@ from . import (
     classes,
     courses,
     knowledge_points,
+    m4,
     prerequisites,
     question_requests,
     questions,
@@ -28,6 +29,7 @@ router.include_router(auth.router)
 router.include_router(classes.router)
 router.include_router(courses.router)
 router.include_router(knowledge_points.router)
+router.include_router(m4.router)
 router.include_router(questions.router)
 router.include_router(question_requests.router)
 router.include_router(tests.router)

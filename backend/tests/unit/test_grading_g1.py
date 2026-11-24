@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from ktrack.engine.grading import InvalidGradingSnapshot, InvalidStudentAnswer, grade_g1
+from ktrack.services.question_content import content_reasons
 
 
 @pytest.mark.parametrize(
@@ -116,4 +117,49 @@ def test_g1_rejects_corrupt_snapshot_even_if_unanswered():
             correct_answer={"text": "A"},
             answer=None,
             max_score=Decimal("1.234"),
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "options", "standard", "reason"),
+    [
+        (
+            "single_choice",
+            {"choices": ["A. 金星", "火星"]},
+            {"choice": " A. 金星 "},
+            "answer_not_trimmed",
+        ),
+        (
+            "single_choice",
+            {"choices": [" A. 金星 ", "火星"]},
+            {"choice": "A. 金星"},
+            "choice_not_trimmed",
+        ),
+        (
+            "multiple_choice",
+            {"choices": ["A. 金星", "木星"]},
+            {"choices": [" A. 金星 ", "木星"]},
+            "answer_not_trimmed",
+        ),
+        (
+            "single_choice",
+            {"choices": [" A. 金星 ", "火星"]},
+            {"choice": " A. 金星 "},
+            "choice_not_trimmed",
+        ),
+    ],
+)
+def test_publication_and_grading_reject_the_same_untrimmed_identifiers(
+    kind, options, standard, reason
+):
+    assert reason in content_reasons(
+        question_type=kind, stem="题干", options=options, correct_answer=standard, difficulty=2
+    )
+    with pytest.raises(InvalidGradingSnapshot):
+        grade_g1(
+            question_type=kind,
+            options=options,
+            correct_answer=standard,
+            answer=None,
+            max_score=Decimal("1.00"),
         )

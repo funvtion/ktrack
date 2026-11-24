@@ -34,8 +34,8 @@ def _choices(options: dict[str, Any] | None) -> list[str]:
     choices = options.get("choices") if isinstance(options, dict) else None
     if not isinstance(choices, list) or not choices or any(not isinstance(c, str) for c in choices):
         raise InvalidGradingSnapshot("choices must be a non-empty string list")
-    if len(set(choices)) != len(choices) or any(not c for c in choices):
-        raise InvalidGradingSnapshot("choice identifiers must be unique and non-empty")
+    if len(set(choices)) != len(choices) or any(not c or c != c.strip() for c in choices):
+        raise InvalidGradingSnapshot("choice identifiers must be unique, non-empty and trimmed")
     return choices
 
 

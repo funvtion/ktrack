@@ -7,13 +7,12 @@
 - :func:`is_eligible` / :func:`check_submission_eligibility`：至少属于一个目标班当前成员。
 - :func:`load_for_grading`：判分用，含标准答案。
 - :func:`load_for_student`：提交前展示用，返回独立 DTO，**没有答案与解析字段**。
-- :func:`load_for_result`：提交成功后本人查看用，含标准答案与解析（本期恒 ``None``）。
+- :func:`load_for_result`：调用方确认正式成绩访问权限后读取固定快照，含标准答案与解析。
 
 共同约束：
 
 - 只读：不 ``begin`` / ``commit`` / ``rollback``，不加锁，不调用外部网络或 LLM。
-- 调用方必须已在同一事务内持有课程锁（:func:`ktrack.services.permissions.lock_course`），
-  并在锁内调用本模块，才能保证资格与快照不被并发修改。
+- 新提交在课程锁内检查资格并读取快照。已提交结果根据正式成绩授权读取不可变快照。
 - 发布后题库改题或停用不影响本模块输出：快照行写入后不可变。
 """
 
@@ -223,13 +222,13 @@ async def load_for_result(
 
     与 :func:`load_for_grading` 的差别只有资格：学生成功提交后退出全部目标班，
     仍必须能查看本人既有结果，因此本函数不做目标班资格判定。
-    ``user_id`` 仅用于调用方传参与日志，**不参与归属判定**：调用方必须先在课程锁内
+    ``user_id`` 仅用于调用方传参与日志，**不参与归属判定**：调用方必须先
     确认读取权（本人已成功提交该发布、或为该目标班当前授课教师、或管理员），
     再调用本函数；否则会把答案暴露给无读取权的人。
     解析为本期 ``None``，页面显示「暂无解析」。
     """
     # 签名保留 user_id 是为了与其余 load_* 一致、便于调用方统一传参；
-    # 归属判定在调用方锁内完成，本函数不使用该值。
+    # 归属判定由调用方完成，本函数不使用该值。
     del user_id
     publication = await _load_publication(session, publication_id=publication_id)
     items = await _load_items(session, publication_id=publication_id)
