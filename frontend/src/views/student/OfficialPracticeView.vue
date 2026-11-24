@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -8,6 +8,7 @@ import {
   type StudentPublicationDetail,
   type StudentPublicationItem,
 } from '@/api'
+import { useSessionStore } from '@/stores/session'
 import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -20,19 +21,25 @@ interface AnswerState {
 }
 
 interface ParsedOption {
+  raw: string
   key: string
   text: string
 }
 
 const route = useRoute()
 const router = useRouter()
+const session = useSessionStore()
 const publicationId = computed(() => String(route.params.id))
+const draftKey = computed(() => `ktrack.m4.draft.${publicationId.value}`)
+const idemKey = computed(() => `ktrack.m4.idem.${publicationId.value}`)
 
 const loading = ref(true)
 const error = ref('')
 const detail = ref<StudentPublicationDetail | null>(null)
 const answers = reactive<Record<string, AnswerState>>({})
 const submitting = ref(false)
+const hasPendingKey = ref(false)
+const resultLoading = ref(false)
 
 function showError(err: unknown, fallback: string): void {
   const m2 = m2ErrorOf(err)
@@ -44,9 +51,57 @@ function parseOptions(item: StudentPublicationItem): ParsedOption[] {
   return choices.map((line, index) => {
     const matched = /^([A-Za-z])[.、)]\s*(.*)$/.exec(line)
     return matched
-      ? { key: matched[1].toUpperCase(), text: matched[2] }
-      : { key: String.fromCharCode(65 + index), text: line }
+      ? { raw: line, key: matched[1].toUpperCase(), text: matched[2] }
+      : { raw: line, key: String.fromCharCode(65 + index), text: line }
   })
+}
+
+function normalizeChoice(item: StudentPublicationItem, value: string): string {
+  const options = parseOptions(item)
+  if (options.some((option) => option.raw === value)) return value
+  return options.find((option) => option.key === value)?.raw ?? value
+}
+
+function hasAnswer(answer: AnswerState | undefined): boolean {
+  if (!answer) return false
+  return Boolean(answer.choice) ||
+    Boolean(answer.choices?.length) ||
+    typeof answer.bool === 'boolean' ||
+    Boolean(answer.text?.trim())
+}
+
+function persistDraft(): void {
+  if (!detail.value || detail.value.submitted) return
+  const saved: Record<string, AnswerState> = {}
+  detail.value.items.forEach((item) => {
+    const answer = answers[item.item_id]
+    if (hasAnswer(answer)) saved[item.item_id] = answer
+  })
+  localStorage.setItem(draftKey.value, JSON.stringify(saved))
+}
+
+function restoreDraft(): void {
+  if (!detail.value) return
+  const raw = localStorage.getItem(draftKey.value)
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw) as Record<string, AnswerState>
+      detail.value.items.forEach((item) => {
+        const answer = saved[item.item_id]
+        if (!answer) return
+        if (item.question_type === 'single_choice' && answer.choice) {
+          answer.choice = normalizeChoice(item, answer.choice)
+        } else if (item.question_type === 'multiple_choice' && Array.isArray(answer.choices)) {
+          answer.choices = answer.choices.map((choice) => normalizeChoice(item, choice))
+        }
+        answers[item.item_id] = answer
+      })
+    } catch {
+      localStorage.removeItem(draftKey.value)
+    }
+  }
+  hasPendingKey.value = Boolean(localStorage.getItem(idemKey.value)) &&
+    !Object.values(answers).some(hasAnswer)
 }
 
 function answerOf(item: StudentPublicationItem): AnswerState {
@@ -106,6 +161,7 @@ async function load(): Promise<void> {
     detail.value.items.forEach((item) => {
       answers[item.item_id] = {}
     })
+    restoreDraft()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '试卷加载失败'
   } finally {
@@ -113,10 +169,32 @@ async function load(): Promise<void> {
   }
 }
 
+async function openExistingResult(): Promise<void> {
+  if (!session.user?.id) return
+  resultLoading.value = true
+  try {
+    const data = await officialAttemptApi.history(session.user.id, 1, 100)
+    const attempt = data.items.find((item) => item.publication_id === publicationId.value)
+    if (!attempt) {
+      ElMessage.info('后端暂未返回该发布版本的成绩，请稍后在正式历史中查看')
+      return
+    }
+    await router.replace(`/student/official-result/${attempt.attempt_id}`)
+  } catch (err) {
+    showError(err, '成绩查询失败')
+  } finally {
+    resultLoading.value = false
+  }
+}
+
 async function submit(): Promise<void> {
   if (!detail.value || submitting.value) return
   if (!detail.value.can_submit) {
     ElMessage.error('当前不在目标班级，不能提交')
+    return
+  }
+  if (hasPendingKey.value) {
+    ElMessage.error('上次提交结果未知，已停止用空答案重试；请先查找结果')
     return
   }
   const hint = missingCount.value
@@ -131,21 +209,26 @@ async function submit(): Promise<void> {
     return
   }
   submitting.value = true
+  persistDraft()
   try {
     const result = await officialAttemptApi.submit({
       publication_id: publicationId.value,
       idempotency_key: idempotencyKey(),
       answers: buildAnswers(),
     })
-    localStorage.removeItem(`ktrack.m4.idem.${publicationId.value}`)
+    localStorage.removeItem(idemKey.value)
+    localStorage.removeItem(draftKey.value)
+    hasPendingKey.value = false
     ElMessage.success('提交成功')
     await router.replace(`/student/official-result/${result.attempt_id}`)
   } catch (err) {
-    showError(err, '提交失败')
+    showError(err, '提交失败；答案已保留，可直接重试同一幂等键')
   } finally {
     submitting.value = false
   }
 }
+
+watch(answers, persistDraft, { deep: true })
 
 onMounted(load)
 </script>
@@ -170,8 +253,21 @@ onMounted(load)
           type="success"
           :closable="false"
           show-icon
-          title="该发布版本已正式提交，不能再次作答；请到正式历史查看结果。"
-        />
+          title="该发布版本已正式提交，不能再次作答；可查找本次结果或到正式历史查看。"
+        >
+          <el-button type="primary" link :loading="resultLoading" @click="openExistingResult">查找本次结果</el-button>
+        </el-alert>
+        <el-alert
+          v-else-if="hasPendingKey"
+          class="banner"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="上次提交结果未知：本地还保留同一幂等键，但答案已丢失。为避免同键异请求，已停止空答案重试。"
+        >
+          <el-button type="primary" link :loading="resultLoading" @click="openExistingResult">查找本次结果</el-button>
+          <span class="recovery-hint">若确认未提交，请清理本地幂等键后重新作答（需教师/管理员协助）。</span>
+        </el-alert>
         <el-alert
           v-else-if="!detail.can_submit"
           class="banner"
@@ -204,7 +300,7 @@ onMounted(load)
               class="options"
               @update:model-value="(value: string | number | boolean | undefined) => { answerOf(item).choice = String(value ?? '') }"
             >
-              <el-radio v-for="option in parseOptions(item)" :key="option.key" :value="option.key" class="option">
+              <el-radio v-for="option in parseOptions(item)" :key="option.raw" :value="option.raw" class="option">
                 <span class="option__key">{{ option.key }}</span>{{ option.text }}
               </el-radio>
             </el-radio-group>
@@ -215,7 +311,7 @@ onMounted(load)
               class="options"
               @update:model-value="(value: (string | number | boolean)[]) => { answerOf(item).choices = value.map(String) }"
             >
-              <el-checkbox v-for="option in parseOptions(item)" :key="option.key" :value="option.key" class="option">
+              <el-checkbox v-for="option in parseOptions(item)" :key="option.raw" :value="option.raw" class="option">
                 <span class="option__key">{{ option.key }}</span>{{ option.text }}
               </el-checkbox>
             </el-checkbox-group>
@@ -242,7 +338,7 @@ onMounted(load)
 
         <div class="submit-bar kt-card">
           <span>已作答 {{ answeredCount() }}/{{ detail.question_count }}<template v-if="missingCount"> · 漏答 {{ missingCount }} 题</template></span>
-          <el-button type="primary" :loading="submitting" :disabled="detail.submitted || !detail.can_submit" @click="submit">
+          <el-button type="primary" :loading="submitting" :disabled="detail.submitted || !detail.can_submit || hasPendingKey" @click="submit">
             正式提交
           </el-button>
         </div>
@@ -254,6 +350,11 @@ onMounted(load)
 <style scoped>
 .banner {
   margin-bottom: 12px;
+}
+.recovery-hint {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--kt-text-muted);
 }
 .question-list {
   display: flex;
