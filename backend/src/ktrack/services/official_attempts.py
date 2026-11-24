@@ -121,6 +121,8 @@ async def _existing_result(
 ) -> dict[str, Any]:
     if attempt.publication_id != publication_id:
         raise ServiceError(409, "idempotency_conflict", "idempotency key has different content")
+    course_id = await resolve_publication_course(session, publication_id=attempt.publication_id)
+    await lock_m4_course(session, course_id)
     snapshot = await load_for_result(
         session, publication_id=attempt.publication_id, user_id=attempt.user_id
     )
@@ -231,6 +233,11 @@ async def result(session: AsyncSession, *, actor: CurrentUser, attempt_id: UUID)
         else:
             query = query.where(own)
     attempt = await session.scalar(query)
+    if attempt is None:
+        raise forbidden()
+    course_id = await resolve_publication_course(session, publication_id=attempt.publication_id)
+    await lock_m4_course(session, course_id)
+    attempt = await session.scalar(query.execution_options(populate_existing=True))
     if attempt is None:
         raise forbidden()
     snapshot = await load_for_result(

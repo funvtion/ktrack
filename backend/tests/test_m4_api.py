@@ -300,6 +300,39 @@ async def test_m4_blank_submission_retries_without_observations(m4: M4Fixture) -
         assert not (await session.scalars(select(BKTParameterVersion.id))).all()
 
 
+async def test_m4_result_rechecks_teacher_scope_after_course_lock(
+    m4: M4Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submitted = await m4.client.post(
+        f"{API}/attempts",
+        headers=STUDENT,
+        json={
+            "publication_id": str(m4.publication_id),
+            "idempotency_key": "teacher-recheck",
+            "answers": [],
+        },
+    )
+    assert submitted.status_code == 201, submitted.text
+    original = official_attempts.lock_m4_course
+
+    async def _revoke_before_lock(session: AsyncSession, course_id: UUID) -> None:
+        await session.execute(
+            delete(ClassTeacher)
+            .where(ClassTeacher.teacher_id == TEACHER_ID)
+            .execution_options(synchronize_session=False)
+        )
+        await original(session, course_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(official_attempts, "lock_m4_course", _revoke_before_lock)
+        response = await m4.client.get(
+            f"{API}/attempts/{submitted.json()['attempt_id']}",
+            headers=TEACHER,
+        )
+    _assert_error(response, 403, "forbidden")
+
+
 async def test_m4_same_point_observations_continue_in_publication_order(m4: M4Fixture) -> None:
     point_id = KNOWLEDGE_POINT_ROWS[0][0]
     async with m4.sessions() as session:
