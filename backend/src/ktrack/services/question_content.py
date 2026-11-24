@@ -18,7 +18,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
+from uuid import UUID
 
 from ..db.models import QuestionType
 
@@ -150,3 +153,47 @@ def answer_outside_options(
     if not isinstance(answers, list):
         return False
     return any(isinstance(answer, str) and answer.strip() not in labels for answer in answers)
+
+
+_FULL_CONTENT_FIELDS: tuple[str, ...] = (
+    "question_type",
+    "stem",
+    "options",
+    "correct_answer",
+    "difficulty",
+    "knowledge_point_id",
+)
+
+# 公开别名：题目 CRUD / 申请审核 / 版本写入共用同一字段顺序，避免多处各写一份元组
+CONTENT_FIELDS: tuple[str, ...] = _FULL_CONTENT_FIELDS
+
+
+def content_hash(
+    *,
+    question_type: str,
+    stem: str,
+    options: dict[str, Any] | None,
+    correct_answer: dict[str, Any],
+    difficulty: int,
+    knowledge_point_id: UUID | str,
+) -> str:
+    """题目内容摘要（契约 2.9）：固定键序 JSON 规范化后取 sha256。
+
+    ``options=None`` 与 ``options={}`` 视为同一内容，避免同一份题目出现两种基准摘要。
+    申请基准、题目版本、草稿基准、发布快照各自使用同一算法，但摘要域互不相同。
+    """
+    payload = {
+        "question_type": question_type,
+        "stem": stem,
+        "options": options if options is not None else {},
+        "correct_answer": correct_answer,
+        "difficulty": difficulty,
+        "knowledge_point_id": str(knowledge_point_id).lower(),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def changed_fields(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """返回发生变化的题目内容字段名，顺序固定（供版本行 changed_fields 使用）。"""
+    return [name for name in _FULL_CONTENT_FIELDS if before.get(name) != after.get(name)]

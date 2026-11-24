@@ -2,18 +2,21 @@
 
 """/api/v1/questions 路由（M3 题库）。
 
-权限（评审 P1-1）：教师/管理员维护全量题目；学生仅能查询已发布题且不含答案。
+权限（评审 P1-1 + M4 契约 3.8）：正式题写入只对管理员开放；教师提交写请求
+一律 403 ``detail="teacher write requires question request"``，改走
+``/question-requests`` 申请 + 管理员批准。学生仅能查询已发布题且不含答案。
 """
 
 from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, get_current_user, require_roles
 from ..db import get_session
+from ..services import question_requests as request_service
 from ..services import questions as q_service
 from .schemas import (
     ImportResultOut,
@@ -31,6 +34,15 @@ router = APIRouter()
 _TEACHER_ROLES = frozenset({"teacher", "admin"})
 
 
+def _require_admin_write(current: CurrentUser) -> None:
+    """契约 3.8：教师不得直接写正式题库，统一走申请；不静默转申请。"""
+    if "admin" not in set(current.roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=request_service.TEACHER_WRITE_DETAIL,
+        )
+
+
 @router.post(
     "/questions",
     response_model=QuestionOut,
@@ -42,6 +54,7 @@ async def create_question(
     session: AsyncSession = Depends(get_session),
     teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> QuestionOut:
+    _require_admin_write(teacher)
     data = await q_service.create_question(
         session,
         course_id=payload.course_id,
@@ -94,8 +107,9 @@ async def update_question(
     question_id: UUID,
     payload: QuestionUpdateIn,
     session: AsyncSession = Depends(get_session),
-    _teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
+    current: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> QuestionOut:
+    _require_admin_write(current)
     data = await q_service.update_question(
         session,
         question_id=question_id,
@@ -106,6 +120,7 @@ async def update_question(
         options=payload.options,
         correct_answer=payload.correct_answer,
         difficulty=payload.difficulty,
+        actor_id=current.user_id,
     )
     return QuestionOut(**data)
 
@@ -117,10 +132,14 @@ async def set_question_status(
     question_id: UUID,
     payload: QuestionStatusIn,
     session: AsyncSession = Depends(get_session),
-    _teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
+    current: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> QuestionOut:
+    _require_admin_write(current)
     data = await q_service.set_question_status(
-        session, question_id=question_id, status_=payload.status
+        session,
+        question_id=question_id,
+        status_=payload.status,
+        actor_id=current.user_id,
     )
     return QuestionOut(**data)
 
@@ -133,9 +152,10 @@ async def set_question_status(
 async def delete_question(
     question_id: UUID,
     session: AsyncSession = Depends(get_session),
-    _teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
+    current: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> None:
-    await q_service.delete_question(session, question_id=question_id)
+    _require_admin_write(current)
+    await q_service.delete_question(session, question_id=question_id, actor_id=current.user_id)
 
 
 @router.post("/questions/import", response_model=ImportResultOut, summary="CSV 批量导入题目")
@@ -146,9 +166,15 @@ async def import_questions(
     teacher: CurrentUser = Depends(require_roles("teacher", "admin")),
 ) -> ImportResultOut:
     content = await file.read()
-    data = await q_service.import_questions_csv(
-        session, content=content, course_id=course_id, created_by=teacher.user_id
-    )
+    if "admin" not in set(teacher.roles):
+        # 契约 3.9：教师导入不直接写库，先逐行校验、全部合法才生成 import_batch 申请
+        data = await request_service.create_import_batch_request_from_csv(
+            session, content=content, course_id=course_id, requester_id=teacher.user_id
+        )
+    else:
+        data = await q_service.import_questions_csv(
+            session, content=content, course_id=course_id, created_by=teacher.user_id
+        )
     return ImportResultOut(**data)
 
 
