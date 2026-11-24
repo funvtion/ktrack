@@ -172,6 +172,11 @@ function payloadFingerprint(payload: { item_id: string; answer: Record<string, u
 function getOrCreateIdempotencyKey(fingerprint: string): string {
   let key = localStorage.getItem(idemKey.value)
   const storedFingerprint = localStorage.getItem(payloadKey.value)
+  // 旧版本可能只留下幂等键、没有载荷指纹；无法证明同载荷，按新提交换键。
+  if (key && !storedFingerprint) {
+    localStorage.removeItem(idemKey.value)
+    key = null
+  }
   // 同一幂等键只能绑定第一次提交的载荷；答案变化后必须换新键，
   // 否则响应丢失后编辑答案会变成“同键异请求”。
   if (key && storedFingerprint && storedFingerprint !== fingerprint) {
