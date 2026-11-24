@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from .common import parse_uuid
 from .schemas import (
     ClassCreateIn,
     ClassOut,
+    ClassSummaryOut,
     ClassTeacherAddIn,
     ClassTeacherOut,
     InviteCodeOut,
@@ -24,6 +25,25 @@ from .schemas import (
 )
 
 router = APIRouter()
+
+
+@router.get(
+    "/classes",
+    response_model=list[ClassSummaryOut],
+    summary="班级列表（管理员全量，教师按授课关系，学生按所在班）",
+)
+async def list_classes(
+    course_id: UUID | None = Query(default=None),
+    session: AsyncSession = Depends(get_session),
+    current: CurrentUser = Depends(get_current_user),
+) -> list[ClassSummaryOut]:
+    data = await auth_service.list_classes(
+        session,
+        actor_id=current.user_id,
+        roles=list(current.roles),
+        course_id=course_id,
+    )
+    return [ClassSummaryOut(**row) for row in data]
 
 
 @router.post(

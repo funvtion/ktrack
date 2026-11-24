@@ -55,10 +55,14 @@ def _items_payload(items: list[DraftItemIn]) -> list[dict[str, Any]]:
 async def preview_draft(
     payload: DraftPreviewIn,
     session: AsyncSession = Depends(get_session),
-    _current: CurrentUser = Depends(require_roles(*_WRITE_ROLES)),
+    current: CurrentUser = Depends(require_roles(*_WRITE_ROLES)),
 ) -> DraftPreviewOut:
     data = await drafts_service.preview(
-        session, course_id=payload.course_id, quota_spec=payload.quota_spec
+        session,
+        course_id=payload.course_id,
+        quota_spec=payload.quota_spec,
+        actor_id=current.user_id,
+        actor_roles=list(current.roles),
     )
     return DraftPreviewOut(**data)
 

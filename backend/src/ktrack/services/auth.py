@@ -14,9 +14,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, insert, literal, select, true, update
+from sqlalchemy import delete, func, insert, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.expression import ColumnElement
 
 from ..core.config import get_settings
@@ -268,6 +269,91 @@ async def _issue_invite(
     if (await permissions_service.execute_authorized_write(session, stmt)) == 0:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not a class teacher")
     return InviteCode(code=code, class_id=class_id, expires_at=expires_at, is_active=True)
+
+
+async def list_classes(
+    session: AsyncSession,
+    *,
+    actor_id: UUID,
+    roles: list[str],
+    course_id: UUID | None = None,
+) -> list[dict[str, object]]:
+    """按当前用户权限范围列出班级（A3-06，供发布页选择目标班）。
+
+    管理员看全部；教师只看自己在本班有 ``class_teachers`` 关系的班；学生只看自己
+    加入的班。``course_id`` 只是收窄范围，不给无权限课程开口子——越权课程返回空列表，
+    不返回 403 也不泄漏班级是否存在。
+    """
+    member_alias = aliased(ClassMember)
+    stmt = (
+        select(
+            ClassGroup.id,
+            ClassGroup.course_id,
+            Course.name,
+            ClassGroup.teacher_id,
+            User.display_name,
+            ClassGroup.name,
+            func.count(ClassMember.user_id),
+            ClassGroup.created_at,
+        )
+        .join(Course, Course.id == ClassGroup.course_id)
+        .join(User, User.id == ClassGroup.teacher_id)
+        .outerjoin(ClassMember, ClassMember.class_id == ClassGroup.id)
+        .group_by(
+            ClassGroup.id,
+            ClassGroup.course_id,
+            Course.name,
+            ClassGroup.teacher_id,
+            User.display_name,
+            ClassGroup.name,
+            ClassGroup.created_at,
+        )
+        .order_by(ClassGroup.created_at, ClassGroup.name)
+    )
+    if course_id is not None:
+        stmt = stmt.where(ClassGroup.course_id == course_id)
+    if "admin" not in roles:
+        if "teacher" in roles:
+            stmt = stmt.where(
+                select(ClassTeacher.class_id)
+                .where(
+                    ClassTeacher.class_id == ClassGroup.id,
+                    ClassTeacher.teacher_id == actor_id,
+                )
+                .exists()
+            )
+        else:
+            stmt = stmt.where(
+                select(member_alias.class_id)
+                .where(
+                    member_alias.class_id == ClassGroup.id,
+                    member_alias.user_id == actor_id,
+                )
+                .exists()
+            )
+    rows = await session.execute(stmt)
+    return [
+        {
+            "id": class_id,
+            "course_id": row_course_id,
+            "course_name": course_name,
+            "teacher_id": teacher_id,
+            "teacher_name": teacher_name,
+            "name": name,
+            "member_count": int(member_count),
+            "created_at": created_at,
+        }
+        for (
+            class_id,
+            row_course_id,
+            course_name,
+            teacher_id,
+            teacher_name,
+            name,
+            member_count,
+            created_at,
+        ) in rows
+    ]
 
 
 async def create_class(

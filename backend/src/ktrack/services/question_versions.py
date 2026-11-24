@@ -35,6 +35,26 @@ async def latest_version_no(session: AsyncSession, *, question_id: UUID) -> int 
     return int(value) if value is not None else None
 
 
+async def version_id_for_hash(
+    session: AsyncSession, *, question_id: UUID, content_hash: str
+) -> UUID | None:
+    """内容摘要对应的版本行 ID；无版本的历史题返回 ``None``。
+
+    发布快照用它写 ``publication_items.source_version_id``：草稿基准已经与当前内容
+    逐项比对一致，按摘要取行即可拿到教师确认过的那个版本，不会把“有版本的新题”
+    误当成历史题丢掉来源。
+    """
+    return await session.scalar(
+        select(QuestionVersion.id)
+        .where(
+            QuestionVersion.question_id == question_id,
+            QuestionVersion.content_hash == content_hash,
+        )
+        .order_by(QuestionVersion.version_no.desc())
+        .limit(1)
+    )
+
+
 async def baseline(session: AsyncSession, *, question: Question) -> tuple[int | None, str]:
     """返回 (最新版本号, 当前内容摘要)，供申请基准判定。"""
     return await latest_version_no(session, question_id=question.id), current_hash(question)

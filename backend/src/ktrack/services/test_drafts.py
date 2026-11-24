@@ -14,6 +14,7 @@
 # pylint: disable=not-callable  # SQLAlchemy func.random()/count() 被 pylint 误判
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, NoReturn
 from uuid import UUID
 
@@ -45,6 +46,7 @@ __all__ = [
     "sync_draft",
     "load_draft_items",
     "ensure_publishable_items",
+    "require_owner_or_admin",
 ]
 
 _CONTENT_FIELDS = CONTENT_FIELDS
@@ -54,12 +56,17 @@ def _fail(status_code: int, error_code: str, message: str, **details: Any) -> No
     raise ServiceError(status_code, error_code, message, **details)
 
 
+def _money(value: Decimal | int) -> str:
+    """契约：JSON 金额固定两位字符串（如 ``"5.00"``）。"""
+    return f"{Decimal(str(value)):.2f}"
+
+
 async def _lock_course(session: AsyncSession, *, course_id: UUID) -> None:
     if not await permissions_service.lock_course(session, course_id=course_id):
         _fail(404, "course_not_found", "course not found")
 
 
-def _require_owner_or_admin(*, draft: TestDraft, actor_id: UUID, roles: list[str]) -> None:
+def require_owner_or_admin(*, draft: TestDraft, actor_id: UUID, roles: list[str]) -> None:
     """草稿的读改权：所有者或管理员；其他授课教师不可越权改别人的草稿。"""
     if "admin" in roles or draft.owner_id == actor_id:
         return
@@ -88,9 +95,26 @@ def _assert_content_ok(question: Question) -> None:
 
 
 async def preview(
-    session: AsyncSession, *, course_id: UUID, quota_spec: dict[str, Any]
+    session: AsyncSession,
+    *,
+    course_id: UUID,
+    quota_spec: dict[str, Any],
+    actor_id: UUID | None = None,
+    actor_roles: list[str] | None = None,
 ) -> dict[str, Any]:
-    """按多知识点 + 难度配额抽样，不落库；不足时返回 ``shortfalls``。"""
+    """按多知识点 + 难度配额抽样，不落库；不足时返回 ``shortfalls``。
+
+    预览会返回题干与 ``correct_answer``，因此**必须先**校验 actor 对本课的授课权
+    （A3-01）：管理员放行，教师只允许自己授课的课程，其余按 403 ``forbidden``，
+    不暴露课程是否存在。前端不显示该课程不能替代这里的后端判定。
+    """
+    if "admin" not in (actor_roles or []) and (
+        actor_id is None
+        or not await permissions_service.is_course_teacher(
+            session, teacher_id=actor_id, course_id=course_id
+        )
+    ):
+        _fail(403, "forbidden", "not a course teacher")
     groups = quota_spec.get("groups") if isinstance(quota_spec, dict) else None
     if not isinstance(groups, list) or not groups:
         _fail(422, "invalid_format", "quota_spec requires groups")
@@ -231,7 +255,7 @@ async def _prepare_items(
 
 
 def _draft_summary(draft: TestDraft, items: list[TestDraftItem]) -> dict[str, Any]:
-    total = sum((item.score for item in items), start=0)
+    total = sum((item.score for item in items), start=Decimal("0"))
     return {
         "id": draft.id,
         "course_id": draft.course_id,
@@ -239,7 +263,7 @@ def _draft_summary(draft: TestDraft, items: list[TestDraftItem]) -> dict[str, An
         "status": draft.status,
         "revision": draft.revision,
         "question_count": len(items),
-        "total_score": total,
+        "total_score": _money(total),
     }
 
 
@@ -256,7 +280,7 @@ def _item_out(item: TestDraftItem) -> dict[str, Any]:
         "correct_answer": item.correct_answer,
         "difficulty": item.difficulty,
         "knowledge_point_id": item.knowledge_point_id,
-        "score": item.score,
+        "score": _money(item.score),
     }
 
 
@@ -374,7 +398,7 @@ async def _get_draft_owned(
     draft = await session.get(TestDraft, draft_id)
     if draft is None:
         _fail(404, "draft_not_found", "draft not found")
-    _require_owner_or_admin(draft=draft, actor_id=actor_id, roles=actor_roles)
+    require_owner_or_admin(draft=draft, actor_id=actor_id, roles=actor_roles)
     return draft
 
 
@@ -385,7 +409,7 @@ async def _lock_draft_for_write(
     draft = await session.get(TestDraft, draft_id)
     if draft is None:
         _fail(404, "draft_not_found", "draft not found")
-    _require_owner_or_admin(draft=draft, actor_id=actor_id, roles=actor_roles)
+    require_owner_or_admin(draft=draft, actor_id=actor_id, roles=actor_roles)
     await _lock_course(session, course_id=draft.course_id)
     fresh = await session.get(TestDraft, draft_id, populate_existing=True, with_for_update=True)
     if fresh is None:

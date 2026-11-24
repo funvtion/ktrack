@@ -108,6 +108,19 @@ class ClassOut(BaseModel):
     invite_code: str  # REQ-M1-005：建班即生成初始邀请码（评审 P2-13）
 
 
+class ClassSummaryOut(BaseModel):
+    """班级列表项（C 的 ``ClassGroup``）：按当前用户权限范围返回。"""
+
+    id: UUID
+    course_id: UUID
+    course_name: str
+    teacher_id: UUID
+    teacher_name: str
+    name: str
+    member_count: int
+    created_at: datetime
+
+
 class JoinClassIn(BaseModel):
     code: str = Field(min_length=6, max_length=6)
 
@@ -577,7 +590,7 @@ class DraftItemOut(BaseModel):
     correct_answer: dict[str, Any]
     difficulty: int
     knowledge_point_id: UUID
-    score: float
+    score: str
 
 
 class DraftSummaryOut(BaseModel):
@@ -587,7 +600,7 @@ class DraftSummaryOut(BaseModel):
     status: str
     revision: int
     question_count: int
-    total_score: float
+    total_score: str
 
 
 class DraftOut(DraftSummaryOut):
@@ -651,7 +664,7 @@ class PublicationOut(BaseModel):
     title: str
     version_no: int
     question_count: int
-    total_score: float
+    total_score: str
     grading_version: str
     content_hash: str
     published_at: datetime
@@ -663,7 +676,7 @@ class PublicationSummaryOut(BaseModel):
     title: str
     version_no: int
     question_count: int
-    total_score: float
+    total_score: str
     published_at: datetime
     target_count: int
 
@@ -689,7 +702,7 @@ class PublicationDetailItemOut(BaseModel):
     correct_answer: dict[str, Any]
     knowledge_point_id: UUID
     difficulty: int
-    score: float
+    score: str
 
 
 class PublicationDetailOut(BaseModel):
@@ -700,7 +713,7 @@ class PublicationDetailOut(BaseModel):
     publisher: PublicationPublisherOut
     published_at: datetime
     question_count: int
-    total_score: float
+    total_score: str
     grading_version: str
     targets: list[PublicationTargetOut]
     items: list[PublicationDetailItemOut]
@@ -714,7 +727,7 @@ class StudentPublicationItemOut(BaseModel):
     question_type: str
     stem: str
     options: dict[str, Any] | None
-    score: float
+    score: str
 
 
 class StudentPublicationSummaryOut(BaseModel):
@@ -724,7 +737,7 @@ class StudentPublicationSummaryOut(BaseModel):
     version_no: int
     published_at: datetime
     question_count: int
-    total_score: float
+    total_score: str
     submitted: bool
     can_submit: bool
     # B 已提交时的成绩记录标识（A 只透传，不含答案）；未提交为 null
@@ -744,7 +757,7 @@ class StudentPublicationOut(BaseModel):
     course_id: UUID
     version_no: int
     question_count: int
-    total_score: float
+    total_score: str
     submitted: bool
     can_submit: bool
     attempt_id: UUID | None = None

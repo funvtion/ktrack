@@ -35,6 +35,7 @@ from ..db.models import (
 )
 from . import permissions as permissions_service
 from . import publication_snapshot as snapshot_service
+from . import question_versions as version_service
 from . import test_drafts as drafts_service
 from .audit import write_audit
 
@@ -110,6 +111,9 @@ async def publish(
     draft = await session.get(TestDraft, draft_id, populate_existing=True, with_for_update=True)
     if draft is None:
         _fail(404, "draft_not_found", "draft not found")
+    # 锁内重读后立即校验归属（A3-02）：读改权与发布权必须同一口径，
+    # 目标班授课资格不能替代草稿所有权。
+    drafts_service.require_owner_or_admin(draft=draft, actor_id=publisher_id, roles=actor_roles)
     if draft.status != TestDraftStatus.DRAFT.value:
         _fail(409, "draft_has_publication", "draft already published", status=draft.status)
     if draft.revision != expected_revision:
@@ -157,7 +161,11 @@ async def publish(
                 publication_id=publication.id,
                 position=item.position,
                 source_question_id=item.source_question_id,
-                source_version_id=None,
+                source_version_id=await version_service.version_id_for_hash(
+                    session,
+                    question_id=item.source_question_id,
+                    content_hash=item.base_content_hash,
+                ),
                 source_content_hash=item.base_content_hash,
                 knowledge_point_id=item.knowledge_point_id,
                 question_type=item.question_type,

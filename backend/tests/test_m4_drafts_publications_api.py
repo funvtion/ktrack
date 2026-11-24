@@ -12,19 +12,40 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from pytest_asyncio import fixture as async_fixture
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from ktrack.core.security import get_blacklist
+from ktrack.core.security import create_access_token, get_blacklist
 from ktrack.db import Base, get_session
-from ktrack.db.models import Question
-from ktrack.db.seed import CLASS_ID, COURSE_ID, DEMO_PASSWORD, STUDENT_ID, seed_database
+from ktrack.db.models import (
+    ClassTeacher,
+    Publication,
+    PublicationItem,
+    Question,
+    QuestionVersion,
+    User,
+    UserRole,
+)
+from ktrack.db.models import (
+    TestDraft as _TestDraft,
+)
+from ktrack.db.models import (
+    TestDraftStatus as _TestDraftStatus,
+)
+from ktrack.db.seed import (
+    CLASS_ID,
+    COURSE_ID,
+    DEMO_PASSWORD,
+    STUDENT_ID,
+    TEACHER_ID,
+    seed_database,
+)
 from ktrack.main import app
 from ktrack.services import publications as publication_service
 
@@ -187,6 +208,45 @@ async def _publish(
     return resp.json()
 
 
+async def _outsider_teacher(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    username: str,
+    in_demo_class: bool = False,
+) -> dict[str, str]:
+    """造一个真实存在的 teacher 账号（可选加入演示班授课关系），直接签发 JWT。
+
+    用于 A3-01/A3-02：账号"有 teacher 角色、但没有该课归属"是最小复现条件，
+    不能借用 teacher_demo（它本来就在演示班授课关系里）。
+    """
+    user_id = uuid4()
+    async with factory() as session:
+        session.add(
+            User(
+                id=user_id,
+                username=username,
+                password_hash="x",
+                display_name=username,
+                is_active=True,
+            )
+        )
+        session.add(UserRole(user_id=user_id, role="teacher"))
+        if in_demo_class:
+            session.add(ClassTeacher(class_id=CLASS_ID, teacher_id=user_id, created_by=TEACHER_ID))
+        await session.commit()
+    return {"Authorization": f"Bearer {create_access_token(user_id, ['teacher'], str(uuid4()))}"}
+
+
+def _error_code(response: httpx.Response) -> str:
+    return str(response.json()["error"]["code"])
+
+
+def _schema_props(name: str) -> dict[str, Any]:
+    """直接读 app 生成的 OpenAPI（本测试 app 未挂 /openapi.json 路由）。"""
+    spec = app.openapi()
+    return spec["components"]["schemas"][name]["properties"]
+
+
 def _keys_recursive(value: Any, out: set[str]) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
@@ -235,7 +295,7 @@ async def test_create_draft_returns_revision_zero_and_items(
     assert draft["revision"] == 0
     assert draft["status"] == "draft"
     assert draft["question_count"] == 3
-    assert draft["total_score"] == 15.0
+    assert draft["total_score"] == "15.00"
     assert [item["position"] for item in draft["items"]] == [1, 2, 3]
     assert draft["items"][0]["base_content_hash"]
 
@@ -376,7 +436,7 @@ async def test_publish_writes_fixed_snapshot_with_version_number(
     assert published["version_no"] == 1
     assert published["grading_version"] == "g1"
     assert published["question_count"] == 3
-    assert published["total_score"] == 15.0
+    assert published["total_score"] == "15.00"
     assert published["content_hash"]
     assert published["targets"][0]["class_id"] == str(CLASS_ID)
     assert published["targets"][0]["class_name"] == "演示 1 班"
@@ -399,7 +459,7 @@ async def test_publish_writes_fixed_snapshot_with_version_number(
     body = detail.json()
     assert body["publisher"]["id"]
     assert body["items"][0]["correct_answer"]
-    assert body["items"][0]["score"] == 5.0
+    assert body["items"][0]["score"] == "5.00"
 
 
 @pytest.mark.asyncio
@@ -792,3 +852,161 @@ async def test_student_status_uses_b_submission_service_when_present(
     keys: set[str] = set()
     _keys_recursive(body, keys)
     assert not (SECRET_KEYS & keys)
+
+
+@pytest.mark.asyncio
+async def test_unaffiliated_teacher_cannot_preview_other_course_answers(
+    env: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    """A3-01：预览会带出题干与标准答案，必须先过课程授课权。"""
+    client, factory = env
+    admin = await _headers(client, "admin_demo")
+    await _published_questions(client, admin, count=1)
+    outsider = await _outsider_teacher(factory, username="teacher_no_course")
+
+    resp = await client.post(
+        f"{DRAFT_URL}/preview",
+        json={"course_id": str(COURSE_ID), "quota_spec": _quota_spec(1)},
+        headers=outsider,
+    )
+    assert resp.status_code == 403, resp.text
+    assert _error_code(resp) == "forbidden"
+    body = resp.text
+    assert "correct_answer" not in body
+    assert "第 0 题的题干" not in body
+
+    # 对照：真正授课的教师仍然可以预览
+    teacher = await _headers(client, "teacher_demo")
+    allowed = await client.post(
+        f"{DRAFT_URL}/preview",
+        json={"course_id": str(COURSE_ID), "quota_spec": _quota_spec(1)},
+        headers=teacher,
+    )
+    assert allowed.status_code == 200, allowed.text
+
+
+@pytest.mark.asyncio
+async def test_nonowner_teacher_cannot_publish_another_teachers_draft(
+    env: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    """A3-02：目标班授课资格不能替代草稿归属，非所有者发布必须 403 且无副作用。"""
+    client, factory = env
+    admin = await _headers(client, "admin_demo")
+    teacher = await _headers(client, "teacher_demo")
+    await _published_questions(client, admin, count=2)
+    preview = await _preview(client, teacher, count=2)
+    draft = await _create_draft(client, teacher, _draft_items(preview))
+    intruder = await _outsider_teacher(factory, username="teacher_same_class", in_demo_class=True)
+
+    read = await client.get(f"{DRAFT_URL}/{draft['id']}", headers=intruder)
+    assert read.status_code == 403, read.text
+    assert _error_code(read) == "forbidden"
+
+    publish = await client.post(
+        PUB_URL,
+        json={
+            "draft_id": draft["id"],
+            "expected_revision": draft["revision"],
+            "class_ids": [str(CLASS_ID)],
+        },
+        headers=intruder,
+    )
+    assert publish.status_code == 403, publish.text
+    assert _error_code(publish) == "forbidden"
+
+    async with factory() as session:
+        stored = await session.get(_TestDraft, UUID(draft["id"]))
+        assert stored is not None
+        assert stored.status == _TestDraftStatus.DRAFT.value
+        assert await session.scalar(select(Publication.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_publication_version_provenance_uses_existing_question_version(
+    env: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    """A3-04：已版本化题目发布后必须记录 source_version_id，不能一律当历史题。"""
+    client, factory = env
+    admin = await _headers(client, "admin_demo")
+    teacher = await _headers(client, "teacher_demo")
+    await _published_questions(client, admin, count=1)
+    preview = await _preview(client, teacher, count=1)
+    draft = await _create_draft(client, teacher, _draft_items(preview))
+    published = await _publish(client, teacher, draft)
+
+    async with factory() as session:
+        item = await session.scalar(
+            select(PublicationItem).where(PublicationItem.publication_id == UUID(published["id"]))
+        )
+        assert item is not None
+        assert item.source_version_id is not None
+        version = await session.get(QuestionVersion, item.source_version_id)
+        assert version is not None
+        assert version.question_id == item.source_question_id
+        assert version.content_hash == item.source_content_hash
+        assert version.version_no == 1
+
+
+@pytest.mark.asyncio
+async def test_student_money_fields_are_fixed_decimal_strings(
+    env: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    """A3-05：金额在 HTTP JSON 与 OpenAPI 都是固定两位字符串。"""
+    client, _factory = env
+    student = await _headers(client, "student_demo")
+    admin = await _headers(client, "admin_demo")
+    teacher = await _headers(client, "teacher_demo")
+    await _published_questions(client, admin, count=1)
+    preview = await _preview(client, teacher, count=1)
+    draft = await _create_draft(client, teacher, _draft_items(preview))
+    assert draft["total_score"] == "5.00"
+    published = await _publish(client, teacher, draft)
+    assert published["total_score"] == "5.00"
+
+    listed = await client.get(STUDENT_PUB_URL, headers=student)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["items"][0]["total_score"] == "5.00"
+
+    detail = await client.get(f"{STUDENT_PUB_URL}/{published['id']}", headers=student)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["total_score"] == "5.00"
+    assert body["items"][0]["score"] == "5.00"
+
+    item_props = _schema_props("StudentPublicationItemOut")
+    assert item_props["score"]["type"] == "string"
+    detail_props = _schema_props("StudentPublicationOut")
+    assert detail_props["total_score"]["type"] == "string"
+
+
+@pytest.mark.asyncio
+async def test_class_list_scopes_by_role_for_publication_target(
+    env: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    """A3-06：发布页需要的班级读取入口存在，且按角色隔离。"""
+    client, factory = env
+    admin = await _headers(client, "admin_demo")
+    teacher = await _headers(client, "teacher_demo")
+    student = await _headers(client, "student_demo")
+    outsider = await _outsider_teacher(factory, username="teacher_class_list")
+
+    for headers, expected in ((admin, 1), (teacher, 1), (student, 1)):
+        resp = await client.get(
+            "/api/v1/classes", params={"course_id": str(COURSE_ID)}, headers=headers
+        )
+        assert resp.status_code == 200, resp.text
+        entries = resp.json()
+        assert len(entries) == expected
+        entry = entries[0]
+        assert entry["id"] == str(CLASS_ID)
+        assert entry["name"] == "演示 1 班"
+        assert entry["course_id"] == str(COURSE_ID)
+        assert entry["course_name"]
+        assert entry["teacher_name"]
+        assert entry["member_count"] == 2
+
+    outside = await client.get(
+        "/api/v1/classes", params={"course_id": str(COURSE_ID)}, headers=outsider
+    )
+    assert outside.status_code == 200, outside.text
+    assert outside.json() == []
