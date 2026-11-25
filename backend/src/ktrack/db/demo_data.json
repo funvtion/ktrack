@@ -1,0 +1,942 @@
+{
+  "schema_version": 1,
+  "description": "虚构姓名与初中数学演示题，沿用原种子及20261124扩充数据的固定标识。",
+  "course_id": "20000000-0000-0000-0000-000000000001",
+  "class_id": "30000000-0000-0000-0000-000000000001",
+  "knowledge_points": [
+    {
+      "id": "40000000-0000-0000-0000-000000000001",
+      "code": "ALG",
+      "name": "代数基础",
+      "parent_id": null,
+      "sort_order": 10,
+      "description": "代数基础的演示知识点"
+    },
+    {
+      "id": "40000000-0000-0000-0000-000000000002",
+      "code": "LINEAR",
+      "name": "一元一次方程",
+      "parent_id": "40000000-0000-0000-0000-000000000001",
+      "sort_order": 20,
+      "description": "一元一次方程的演示知识点"
+    },
+    {
+      "id": "40000000-0000-0000-0000-000000000003",
+      "code": "QUAD",
+      "name": "一元二次方程",
+      "parent_id": "40000000-0000-0000-0000-000000000001",
+      "sort_order": 30,
+      "description": "一元二次方程的演示知识点"
+    },
+    {
+      "id": "40000000-0000-0000-0000-000000000004",
+      "code": "FUNC",
+      "name": "函数基础",
+      "parent_id": null,
+      "sort_order": 40,
+      "description": "函数基础的演示知识点"
+    },
+    {
+      "id": "40000000-0000-0000-0000-000000000005",
+      "code": "LINEAR_FUNC",
+      "name": "一次函数",
+      "parent_id": "40000000-0000-0000-0000-000000000004",
+      "sort_order": 50,
+      "description": "一次函数的演示知识点"
+    },
+    {
+      "id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "code": "GEOM",
+      "name": "平面几何基础",
+      "parent_id": null,
+      "sort_order": 60,
+      "description": "平面几何基础的演示知识点"
+    },
+    {
+      "id": "28c880d9-0715-5a68-8708-72c19ba8f185",
+      "code": "TRIANGLE",
+      "name": "三角形",
+      "parent_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "sort_order": 70,
+      "description": "三角形的演示知识点"
+    },
+    {
+      "id": "51c24399-3ec8-58ff-b454-5a845dfc7911",
+      "code": "PYTH",
+      "name": "勾股定理",
+      "parent_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "sort_order": 80,
+      "description": "勾股定理的演示知识点"
+    },
+    {
+      "id": "5fdad442-bb92-591a-aa9a-7fae2954124e",
+      "code": "STATS",
+      "name": "统计基础",
+      "parent_id": null,
+      "sort_order": 90,
+      "description": "统计基础的演示知识点"
+    },
+    {
+      "id": "8f98f698-9d29-56e0-96fe-e889942b3939",
+      "code": "PROB",
+      "name": "概率初步",
+      "parent_id": null,
+      "sort_order": 100,
+      "description": "概率初步的演示知识点"
+    }
+  ],
+  "questions": [
+    {
+      "id": "ab3f38b6-3675-594e-b117-62493f0b91b5",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000001",
+      "code": "DEMO24-ALG-01",
+      "difficulty": 1,
+      "stem": "计算：(-3)+5 的结果是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. -8",
+          "B. -2",
+          "C. 2",
+          "D. 8"
+        ]
+      },
+      "correct_answer": {
+        "choice": "C. 2"
+      }
+    },
+    {
+      "id": "f73cd453-5f5a-5908-a58f-9479a4a8d018",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000001",
+      "code": "DEMO24-ALG-02",
+      "difficulty": 2,
+      "stem": "判断：-2 的绝对值等于 2。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "4b4e12a6-9526-5f74-8ad8-b2817846a070",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000001",
+      "code": "DEMO24-ALG-03",
+      "difficulty": 3,
+      "stem": "下列各式中，与 3a 是同类项的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. -2a",
+          "B. 3a²",
+          "C. a/2",
+          "D. 3b"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. -2a",
+          "C. a/2"
+        ]
+      }
+    },
+    {
+      "id": "50218bde-b310-5c59-b6d9-40bf28e8f35b",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000001",
+      "code": "DEMO24-ALG-04",
+      "difficulty": 4,
+      "stem": "先化简再求值：2(a+3)-a，当 a=4 时，结果为多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "10"
+      }
+    },
+    {
+      "id": "6fe05861-6f47-5c03-b3aa-743828e3d1f3",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000001",
+      "code": "DEMO24-ALG-05",
+      "difficulty": 5,
+      "stem": "已知 a+b=5，ab=6，则 a²+b² 等于多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "13"
+      }
+    },
+    {
+      "id": "b5ad4362-9cee-5870-b12e-7d1ec83d6913",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000002",
+      "code": "DEMO24-LINEAR-01",
+      "difficulty": 3,
+      "stem": "方程 2(x-1)=x+3 的解是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 1",
+          "B. 3",
+          "C. 5",
+          "D. 7"
+        ]
+      },
+      "correct_answer": {
+        "choice": "C. 5"
+      }
+    },
+    {
+      "id": "2e7d5cb0-aea8-50b2-92a5-3e442a33de56",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000002",
+      "code": "DEMO24-LINEAR-02",
+      "difficulty": 4,
+      "stem": "下列方程中，解为 x=2 的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. 3x-1=5",
+          "B. 2x+1=7",
+          "C. x/2=1",
+          "D. x+4=5"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. 3x-1=5",
+          "C. x/2=1"
+        ]
+      }
+    },
+    {
+      "id": "6a07fc9e-989f-51fa-a325-4d5c635d5a78",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000002",
+      "code": "DEMO24-LINEAR-03",
+      "difficulty": 5,
+      "stem": "判断：方程 2(x+1)=2x+3 没有解。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "7dd8c79a-e303-5c3f-9705-5b827287241e",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000003",
+      "code": "DEMO24-QUAD-01",
+      "difficulty": 1,
+      "stem": "方程 x²-4=0 的根是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 仅 2",
+          "B. 仅 -2",
+          "C. 2 和 -2",
+          "D. 0 和 4"
+        ]
+      },
+      "correct_answer": {
+        "choice": "C. 2 和 -2"
+      }
+    },
+    {
+      "id": "e50ec214-41c5-5086-ad8b-151858cdc8cf",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000003",
+      "code": "DEMO24-QUAD-02",
+      "difficulty": 2,
+      "stem": "判断：方程 (x-1)²=0 有两个相等的实数根。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "08787246-8d9e-5449-93e2-b28a3870f051",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000003",
+      "code": "DEMO24-QUAD-03",
+      "difficulty": 4,
+      "stem": "下列方程中，有两个不相等实数根的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. x²-5x+6=0",
+          "B. x²+1=0",
+          "C. x²-4=0",
+          "D. (x-2)²=0"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. x²-5x+6=0",
+          "C. x²-4=0"
+        ]
+      }
+    },
+    {
+      "id": "521afbb3-5731-5257-a196-281bd662b048",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000003",
+      "code": "DEMO24-QUAD-04",
+      "difficulty": 5,
+      "stem": "若 x²-5x+6=0 的两根为 m、n，则 m²+n² 等于多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "13"
+      }
+    },
+    {
+      "id": "c9f2c443-af21-558b-aad4-9be8e86a8a53",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000004",
+      "code": "DEMO24-FUNC-01",
+      "difficulty": 1,
+      "stem": "在函数 y=3x+2 中，自变量是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. x",
+          "B. y",
+          "C. 2",
+          "D. 3"
+        ]
+      },
+      "correct_answer": {
+        "choice": "A. x"
+      }
+    },
+    {
+      "id": "be98ac8d-b2c0-524a-a585-faae2b680120",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000004",
+      "code": "DEMO24-FUNC-02",
+      "difficulty": 3,
+      "stem": "判断：当 x 为任意实数时，y=x² 都是 x 的函数。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "9d63f7d7-aa0a-5d69-92a8-9abdf390a12e",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000004",
+      "code": "DEMO24-FUNC-03",
+      "difficulty": 4,
+      "stem": "对于函数 y=2x-1，下列点中在其图象上的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. (0,-1)",
+          "B. (1,1)",
+          "C. (2,2)",
+          "D. (-1,-3)"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. (0,-1)",
+          "B. (1,1)",
+          "D. (-1,-3)"
+        ]
+      }
+    },
+    {
+      "id": "5322187e-6903-551b-af2f-c0657dc2a3b7",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000004",
+      "code": "DEMO24-FUNC-04",
+      "difficulty": 5,
+      "stem": "函数 y=kx+b 满足 x=1 时 y=4，x=3 时 y=8，则 x=5 时 y 为多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "12"
+      }
+    },
+    {
+      "id": "5d7af3b1-e69e-5472-a4d6-4f5935375c1c",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000005",
+      "code": "DEMO24-LINEAR_FUNC-01",
+      "difficulty": 1,
+      "stem": "一次函数 y=-2x+3 的图象与 y 轴交点是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. (0,3)",
+          "B. (3,0)",
+          "C. (0,-2)",
+          "D. (2,3)"
+        ]
+      },
+      "correct_answer": {
+        "choice": "A. (0,3)"
+      }
+    },
+    {
+      "id": "062e8ac4-2aaa-5bfa-9b4a-727e7ba395c5",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000005",
+      "code": "DEMO24-LINEAR_FUNC-02",
+      "difficulty": 3,
+      "stem": "判断：一次函数 y=-3x+2 中，y 随 x 的增大而减小。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "a642c31d-dd07-5609-acab-1ff583a4247e",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000005",
+      "code": "DEMO24-LINEAR_FUNC-03",
+      "difficulty": 4,
+      "stem": "下列一次函数中，图象经过第一、第二、第三象限的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. y=x+1",
+          "B. y=2x+3",
+          "C. y=-x+1",
+          "D. y=x-1"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. y=x+1",
+          "B. y=2x+3"
+        ]
+      }
+    },
+    {
+      "id": "c5300c88-51d4-5c49-b8a2-69b9c327bccf",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000005",
+      "code": "DEMO24-LINEAR_FUNC-04",
+      "difficulty": 5,
+      "stem": "直线 y=2x+1 与直线 y=-x+7 的交点横坐标是多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "2"
+      }
+    },
+    {
+      "id": "adf940bd-7c67-577d-b6a9-3a30a4d4c61d",
+      "knowledge_point_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "code": "DEMO24-GEOM-01",
+      "difficulty": 1,
+      "stem": "一个平角的度数是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 90°",
+          "B. 180°",
+          "C. 270°",
+          "D. 360°"
+        ]
+      },
+      "correct_answer": {
+        "choice": "B. 180°"
+      }
+    },
+    {
+      "id": "981cec81-686d-5a85-b2a7-d96270abbeb0",
+      "knowledge_point_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "code": "DEMO24-GEOM-02",
+      "difficulty": 2,
+      "stem": "判断：两条直线相交形成的对顶角相等。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "089b18eb-a084-52cd-af3d-e647eccf24bf",
+      "knowledge_point_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "code": "DEMO24-GEOM-03",
+      "difficulty": 3,
+      "stem": "下列角对中，两个角互为补角的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. 30° 与 150°",
+          "B. 60° 与 120°",
+          "C. 45° 与 45°",
+          "D. 90° 与 90°"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. 30° 与 150°",
+          "B. 60° 与 120°",
+          "D. 90° 与 90°"
+        ]
+      }
+    },
+    {
+      "id": "9a8a3837-fdac-5cc2-8a59-49ec5c048ea3",
+      "knowledge_point_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "code": "DEMO24-GEOM-04",
+      "difficulty": 4,
+      "stem": "两条平行直线被第三条直线所截，已知一个内错角为 65°，与它内错的角为多少度？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "65"
+      }
+    },
+    {
+      "id": "d51e3924-45cc-53d5-ac4d-a0f5826ce6b5",
+      "knowledge_point_id": "5656d1e1-ffb8-57f6-b9aa-65980e7ec90e",
+      "code": "DEMO24-GEOM-05",
+      "difficulty": 5,
+      "stem": "一个角的补角比它的余角的 2 倍大 20°，这个角为多少度？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "20"
+      }
+    },
+    {
+      "id": "7c10f75a-3d1c-5e2e-b30a-f4726f244e50",
+      "knowledge_point_id": "28c880d9-0715-5a68-8708-72c19ba8f185",
+      "code": "DEMO24-TRIANGLE-01",
+      "difficulty": 1,
+      "stem": "三角形内角和是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 90°",
+          "B. 180°",
+          "C. 270°",
+          "D. 360°"
+        ]
+      },
+      "correct_answer": {
+        "choice": "B. 180°"
+      }
+    },
+    {
+      "id": "4566d6b6-2a25-5672-bbf8-a3fe9a1aef4d",
+      "knowledge_point_id": "28c880d9-0715-5a68-8708-72c19ba8f185",
+      "code": "DEMO24-TRIANGLE-02",
+      "difficulty": 2,
+      "stem": "判断：长度为 2、3、6 的三条线段可以组成三角形。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": false
+      }
+    },
+    {
+      "id": "8d14ba04-433a-561d-84b1-c14b0d71e385",
+      "knowledge_point_id": "28c880d9-0715-5a68-8708-72c19ba8f185",
+      "code": "DEMO24-TRIANGLE-03",
+      "difficulty": 3,
+      "stem": "下列三组边长中，能组成三角形的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. 3、4、5",
+          "B. 1、2、3",
+          "C. 5、5、8",
+          "D. 2、2、5"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. 3、4、5",
+          "C. 5、5、8"
+        ]
+      }
+    },
+    {
+      "id": "2ef447fd-985f-5683-9346-170211a70b8f",
+      "knowledge_point_id": "28c880d9-0715-5a68-8708-72c19ba8f185",
+      "code": "DEMO24-TRIANGLE-04",
+      "difficulty": 4,
+      "stem": "等腰三角形的顶角为 40°，一个底角为多少度？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "70"
+      }
+    },
+    {
+      "id": "65c2cb31-0be3-5ba8-8ec0-60d98714ddd0",
+      "knowledge_point_id": "28c880d9-0715-5a68-8708-72c19ba8f185",
+      "code": "DEMO24-TRIANGLE-05",
+      "difficulty": 5,
+      "stem": "三角形一个外角为 120°，与它不相邻的两个内角之比为 1:2，较小的内角为多少度？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "40"
+      }
+    },
+    {
+      "id": "bcc9f503-2381-5626-908e-8e2fe1fb4206",
+      "knowledge_point_id": "51c24399-3ec8-58ff-b454-5a845dfc7911",
+      "code": "DEMO24-PYTH-01",
+      "difficulty": 1,
+      "stem": "直角三角形两直角边分别为 3 和 4，斜边长为？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 4",
+          "B. 5",
+          "C. 6",
+          "D. 7"
+        ]
+      },
+      "correct_answer": {
+        "choice": "B. 5"
+      }
+    },
+    {
+      "id": "a17b1bf3-19b2-5f96-851c-8c01489dc328",
+      "knowledge_point_id": "51c24399-3ec8-58ff-b454-5a845dfc7911",
+      "code": "DEMO24-PYTH-02",
+      "difficulty": 2,
+      "stem": "判断：直角三角形中，斜边的平方等于两直角边的平方和。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "ef527694-4d4b-5019-b52b-e6e49f1c2cad",
+      "knowledge_point_id": "51c24399-3ec8-58ff-b454-5a845dfc7911",
+      "code": "DEMO24-PYTH-03",
+      "difficulty": 3,
+      "stem": "下列边长组合中，能组成直角三角形的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. 5、12、13",
+          "B. 6、8、10",
+          "C. 4、5、6",
+          "D. 8、15、17"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. 5、12、13",
+          "B. 6、8、10",
+          "D. 8、15、17"
+        ]
+      }
+    },
+    {
+      "id": "6e34446a-69f7-5cbe-836a-24ad11dfb0f8",
+      "knowledge_point_id": "51c24399-3ec8-58ff-b454-5a845dfc7911",
+      "code": "DEMO24-PYTH-04",
+      "difficulty": 4,
+      "stem": "直角三角形斜边为 10，一条直角边为 6，另一条直角边长为多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "8"
+      }
+    },
+    {
+      "id": "fdca2678-0f32-59cb-bcd9-ef176c9ce33f",
+      "knowledge_point_id": "51c24399-3ec8-58ff-b454-5a845dfc7911",
+      "code": "DEMO24-PYTH-05",
+      "difficulty": 5,
+      "stem": "长方形长为 12、对角线长为 13，面积为多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "60"
+      }
+    },
+    {
+      "id": "fae5f1c9-e24d-52ee-9894-331d4bd00698",
+      "knowledge_point_id": "5fdad442-bb92-591a-aa9a-7fae2954124e",
+      "code": "DEMO24-STATS-01",
+      "difficulty": 1,
+      "stem": "数据 2、4、6 的平均数是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 2",
+          "B. 3",
+          "C. 4",
+          "D. 6"
+        ]
+      },
+      "correct_answer": {
+        "choice": "C. 4"
+      }
+    },
+    {
+      "id": "bde424b8-69e4-56b9-8135-9325bfde896b",
+      "knowledge_point_id": "5fdad442-bb92-591a-aa9a-7fae2954124e",
+      "code": "DEMO24-STATS-02",
+      "difficulty": 2,
+      "stem": "判断：数据 1、2、2、5 的众数是 2。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": true
+      }
+    },
+    {
+      "id": "2c463d00-bead-573c-9b8b-441fac44dd04",
+      "knowledge_point_id": "5fdad442-bb92-591a-aa9a-7fae2954124e",
+      "code": "DEMO24-STATS-03",
+      "difficulty": 3,
+      "stem": "对于数据 1、2、2、3、7，下列说法正确的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. 中位数为 2",
+          "B. 众数为 2",
+          "C. 平均数为 2",
+          "D. 极差为 6"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. 中位数为 2",
+          "B. 众数为 2",
+          "D. 极差为 6"
+        ]
+      }
+    },
+    {
+      "id": "af586f9a-2144-5ab4-a21d-e1d321b938e3",
+      "knowledge_point_id": "5fdad442-bb92-591a-aa9a-7fae2954124e",
+      "code": "DEMO24-STATS-04",
+      "difficulty": 4,
+      "stem": "某成绩按平时 40%、期末 60% 计算，平时 80 分、期末 90 分，总评多少分？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "86"
+      }
+    },
+    {
+      "id": "3a201f50-47bf-5a41-a3c3-8a74f6acf5d3",
+      "knowledge_point_id": "5fdad442-bb92-591a-aa9a-7fae2954124e",
+      "code": "DEMO24-STATS-05",
+      "difficulty": 5,
+      "stem": "数据 2、2、4、4 的方差是多少？（各数据与平均数差的平方的平均数）",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "1"
+      }
+    },
+    {
+      "id": "1862815f-698b-55dd-bbfb-e1b50657de04",
+      "knowledge_point_id": "8f98f698-9d29-56e0-96fe-e889942b3939",
+      "code": "DEMO24-PROB-01",
+      "difficulty": 1,
+      "stem": "掷一枚均匀硬币，正面朝上的概率是？",
+      "question_type": "single_choice",
+      "options": {
+        "choices": [
+          "A. 0",
+          "B. 1/4",
+          "C. 1/2",
+          "D. 1"
+        ]
+      },
+      "correct_answer": {
+        "choice": "C. 1/2"
+      }
+    },
+    {
+      "id": "dcf4618d-8be7-51f6-8dc6-0757573d197a",
+      "knowledge_point_id": "8f98f698-9d29-56e0-96fe-e889942b3939",
+      "code": "DEMO24-PROB-02",
+      "difficulty": 2,
+      "stem": "判断：随机事件发生的概率一定大于 1。",
+      "question_type": "true_false",
+      "options": null,
+      "correct_answer": {
+        "answer": false
+      }
+    },
+    {
+      "id": "df4e09d2-61e9-560a-acae-823bd864d8bb",
+      "knowledge_point_id": "8f98f698-9d29-56e0-96fe-e889942b3939",
+      "code": "DEMO24-PROB-03",
+      "difficulty": 3,
+      "stem": "掷一枚均匀的六面骰子，下列说法正确的有哪些？",
+      "question_type": "multiple_choice",
+      "options": {
+        "choices": [
+          "A. 点数为偶数的概率是 1/2",
+          "B. 点数大于 4 的概率是 1/3",
+          "C. 点数为 7 的概率是 1/6",
+          "D. 点数不超过 6 的概率是 1"
+        ]
+      },
+      "correct_answer": {
+        "choices": [
+          "A. 点数为偶数的概率是 1/2",
+          "B. 点数大于 4 的概率是 1/3",
+          "D. 点数不超过 6 的概率是 1"
+        ]
+      }
+    },
+    {
+      "id": "4bac7cde-883a-59a9-b07d-54bf129363f9",
+      "knowledge_point_id": "8f98f698-9d29-56e0-96fe-e889942b3939",
+      "code": "DEMO24-PROB-04",
+      "difficulty": 4,
+      "stem": "袋中有 3 个红球、2 个蓝球（除颜色外相同），随机摸一个，红球概率是多少？请用最简分数作答。",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "3/5"
+      }
+    },
+    {
+      "id": "a69178ed-457b-5327-bea8-4804205f618c",
+      "knowledge_point_id": "8f98f698-9d29-56e0-96fe-e889942b3939",
+      "code": "DEMO24-PROB-05",
+      "difficulty": 5,
+      "stem": "袋中有 2 个红球、1 个蓝球（除颜色外相同），不放回连续摸两个，都是红球的概率是多少？请用最简分数作答。",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "1/3"
+      }
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000001",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000002",
+      "code": "Q-LINEAR-1",
+      "difficulty": 1,
+      "stem": "2x + 3 = 7，x 等于多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "2"
+      }
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000002",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000002",
+      "code": "Q-LINEAR-2",
+      "difficulty": 2,
+      "stem": "3x = 12，x 等于多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "4"
+      }
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000003",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000003",
+      "code": "Q-QUAD-1",
+      "difficulty": 3,
+      "stem": "x² = 9，正根是多少？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "3"
+      }
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000004",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000004",
+      "code": "Q-FUNC-1",
+      "difficulty": 2,
+      "stem": "函数 y=x+1 在 x=2 时的值？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "3"
+      }
+    },
+    {
+      "id": "50000000-0000-0000-0000-000000000005",
+      "knowledge_point_id": "40000000-0000-0000-0000-000000000005",
+      "code": "Q-LFUNC-1",
+      "difficulty": 2,
+      "stem": "y=2x 在 x=3 时的值？",
+      "question_type": "fill_blank",
+      "options": null,
+      "correct_answer": {
+        "text": "6"
+      }
+    }
+  ],
+  "students": [
+    {
+      "id": "10000000-0000-0000-0000-000000000001",
+      "username": "student_demo",
+      "display_name": "陈子涵"
+    },
+    {
+      "id": "b153a273-05b9-5965-9eea-158a4be1d91c",
+      "username": "student_demo02",
+      "display_name": "林思远"
+    },
+    {
+      "id": "32f5261d-5a5c-5ff0-9919-45fddea6a213",
+      "username": "student_demo03",
+      "display_name": "许一诺"
+    },
+    {
+      "id": "774c4aa9-ff47-5d6e-8219-994e1da126ba",
+      "username": "student_demo04",
+      "display_name": "周沐辰"
+    },
+    {
+      "id": "012f15e5-3228-5202-a46d-0db36a95a453",
+      "username": "student_demo05",
+      "display_name": "沈星禾"
+    },
+    {
+      "id": "39b75a63-6deb-5b97-bd8e-64f5a698a37b",
+      "username": "student_demo06",
+      "display_name": "顾语桐"
+    },
+    {
+      "id": "362f945c-e2a1-5265-8a22-f478ed98decf",
+      "username": "student_demo07",
+      "display_name": "江亦然"
+    },
+    {
+      "id": "49e8a781-477c-5670-8976-67060b98922c",
+      "username": "student_demo08",
+      "display_name": "苏明轩"
+    },
+    {
+      "id": "e3b1f3de-beec-5925-b419-5814862e2f50",
+      "username": "student_demo09",
+      "display_name": "程予安"
+    },
+    {
+      "id": "109160f8-eda2-5ee6-b1a4-b7fe58fc6be4",
+      "username": "student_demo10",
+      "display_name": "陆书瑶"
+    },
+    {
+      "id": "40f43f43-b273-50ca-abcf-a95ea6990177",
+      "username": "student_demo11",
+      "display_name": "宋嘉宁"
+    },
+    {
+      "id": "b4239d98-a9a6-56aa-b47c-f3462b74126a",
+      "username": "student_demo12",
+      "display_name": "叶景行"
+    },
+    {
+      "id": "fbb99af5-250f-586b-81df-6b52128c9268",
+      "username": "student_demo13",
+      "display_name": "唐若溪"
+    },
+    {
+      "id": "953d1044-f045-515c-aaec-f9d2392dadcb",
+      "username": "student_demo14",
+      "display_name": "方逸舟"
+    },
+    {
+      "id": "fe7a9bf7-6746-5f3b-b3b5-f7af683444f2",
+      "username": "student_demo15",
+      "display_name": "魏清和"
+    }
+  ]
+}

@@ -6,6 +6,10 @@ AI 内核是 **BKT（贝叶斯知识追踪）**——一个有闭式更新式的
 
 仓库：<https://cnb.cool/sdu-ktrack/ktrack>
 
+Windows 本机演示可先阅读 [启动诊断与扩展演示数据手册](docs/demo-runbook-20261124.md)：
+包含一键启动/停止、旧容器端口冲突处理，以及可选的 10 知识点、50 题、15 名虚构学生初始化。
+管理员真实功能见 [基础管理包说明](docs/admin-basic-management-20261124.md)。
+
 ## 5 分钟跑起来
 
 前提：Python 3.11（**Windows 若开着 Smart App Control，必须用 python.org 官方签名版建 venv**，
