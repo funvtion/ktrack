@@ -228,6 +228,21 @@ export type M2ErrorCode =
   | 'kp_has_references'
   | 'invalid_parent'
   | 'tree_cycle'
+  | 'request_baseline_invalid'
+  | 'request_base_conflict'
+  | 'request_already_reviewed'
+  | 'question_code_immutable'
+  | 'quota_overlap'
+  | 'quota_duplicate'
+  | 'preview_stale'
+  | 'draft_revision_conflict'
+  | 'draft_item_missing'
+  | 'draft_outdated'
+  | 'draft_has_publication'
+  | 'invalid_class_target'
+  | 'idempotency_conflict'
+  | 'publication_already_submitted'
+  | 'rebuild_in_progress'
 
 /** 删除保护引用计数：类型不合并、不求和 */
 export interface M2ReferenceCount {
@@ -266,6 +281,8 @@ export interface M2ErrorDetails {
   parent_id?: string | null
   /** 批量/CSV 请求条数等补充信息 */
   received?: number
+  /** M4 及后续接口的补充字段；页面按需读取，不做穷举 */
+  [key: string]: unknown
 }
 
 /** 与后端 `M2ErrorBody` 对齐 */

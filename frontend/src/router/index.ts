@@ -97,6 +97,30 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/student/MyAnalyticsView.vue'),
         meta: { title: '我的学情', roles: ['student'] },
       },
+      {
+        path: 'student/publications',
+        name: 'student-publications',
+        component: () => import('@/views/student/StudentPublicationView.vue'),
+        meta: { title: '正式作答', roles: ['student'] },
+      },
+      {
+        path: 'student/publications/:id/attempt',
+        name: 'student-publication-attempt',
+        component: () => import('@/views/student/OfficialPracticeView.vue'),
+        meta: { title: '正式作答', roles: ['student'] },
+      },
+      {
+        path: 'student/official-result/:id',
+        name: 'student-official-result',
+        component: () => import('@/views/student/OfficialResultView.vue'),
+        meta: { title: '正式作答结果', roles: ['student'] },
+      },
+      {
+        path: 'student/official-history',
+        name: 'student-official-history',
+        component: () => import('@/views/student/OfficialHistoryView.vue'),
+        meta: { title: '正式作答历史', roles: ['student'] },
+      },
       // ---------------- 教师 ----------------
       {
         path: 'teach/classes',
@@ -131,8 +155,26 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'teach/papers',
         name: 'teach-papers',
-        component: () => import('@/views/teacher/PaperGenerateView.vue'),
-        meta: { title: '组卷与试卷', roles: ['teacher', 'admin'] },
+        component: () => import('@/views/teacher/TestDraftView.vue'),
+        meta: { title: '组卷草稿与发布', roles: ['teacher', 'admin'] },
+      },
+      {
+        path: 'teach/publications',
+        name: 'teach-publications',
+        component: () => import('@/views/teacher/PublicationListView.vue'),
+        meta: { title: '已发布试卷', roles: ['teacher', 'admin'] },
+      },
+      {
+        path: 'teach/question-requests',
+        name: 'teach-question-requests',
+        component: () => import('@/views/teacher/QuestionRequestView.vue'),
+        meta: { title: '题目申请', roles: ['teacher'] },
+      },
+      {
+        path: 'teach/tracing',
+        name: 'teach-tracing',
+        component: () => import('@/views/teacher/TracingConfigView.vue'),
+        meta: { title: '追踪参数与重放', roles: ['teacher', 'admin'] },
       },
       {
         path: 'teach/analytics',
@@ -164,6 +206,12 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-audit',
         component: () => import('@/views/admin/AuditLogView.vue'),
         meta: { title: '审计日志', roles: ['admin'] },
+      },
+      {
+        path: 'admin/question-reviews',
+        name: 'admin-question-reviews',
+        component: () => import('@/views/admin/QuestionReviewView.vue'),
+        meta: { title: '题目审核', roles: ['admin'] },
       },
     ],
   },

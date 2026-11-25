@@ -36,6 +36,8 @@ const collapsed = ref(false)
 const studentMenu: MenuItem[] = [
   { path: '/dashboard', label: '工作台', icon: markRaw(Odometer) },
   { path: '/courses', label: '课程与知识点', icon: markRaw(Collection) },
+  { path: '/student/publications', label: '正式作答', icon: markRaw(Reading) },
+  { path: '/student/official-history', label: '正式历史', icon: markRaw(Clock) },
   { path: '/my-analytics', label: '我的学情', icon: markRaw(TrendCharts) },
   { path: '/wrong-book', label: '错题本', icon: markRaw(Warning) },
   { path: '/recommend', label: '推荐练习', icon: markRaw(Reading) },
@@ -47,13 +49,20 @@ const teacherMenu: MenuItem[] = [
   { path: '/courses', label: '课程与知识点', icon: markRaw(Collection) },
   { path: '/teach/classes', label: '班级与邀请码', icon: markRaw(User) },
   { path: '/teach/questions', label: '题库管理', icon: markRaw(EditPen) },
-  { path: '/teach/papers', label: '组卷与试卷', icon: markRaw(Document) },
+  { path: '/teach/question-requests', label: '题目申请', icon: markRaw(Tickets) },
+  { path: '/teach/papers', label: '组卷草稿', icon: markRaw(Document) },
+  { path: '/teach/publications', label: '发布管理', icon: markRaw(Tickets) },
+  { path: '/teach/tracing', label: '追踪参数', icon: markRaw(TrendCharts) },
   { path: '/teach/analytics', label: '班级学情', icon: markRaw(DataAnalysis) },
 ]
 
 const adminMenu: MenuItem[] = [
   { path: '/admin/stats', label: '数据看板', icon: markRaw(Histogram) },
   { path: '/admin/users', label: '用户与角色', icon: markRaw(User) },
+  { path: '/admin/question-reviews', label: '题目审核', icon: markRaw(EditPen) },
+  { path: '/teach/papers', label: '组卷草稿', icon: markRaw(Document) },
+  { path: '/teach/publications', label: '发布管理', icon: markRaw(Tickets) },
+  { path: '/teach/tracing', label: '追踪重建', icon: markRaw(TrendCharts) },
   { path: '/admin/params', label: '系统参数', icon: markRaw(Setting) },
   { path: '/admin/audit', label: '审计日志', icon: markRaw(Tickets) },
   { path: '/courses', label: '课程与知识点', icon: markRaw(Collection) },

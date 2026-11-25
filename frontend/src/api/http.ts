@@ -142,8 +142,8 @@ http.interceptors.response.use(
   },
 )
 
-export async function get<T>(url: string, params?: Record<string, unknown>): Promise<T> {
-  const { data } = await http.get<T>(url, { params })
+export async function get<T>(url: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  const { data } = await http.get<T>(url, { params, signal })
   return data
 }
 

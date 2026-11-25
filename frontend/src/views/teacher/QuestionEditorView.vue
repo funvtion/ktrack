@@ -12,12 +12,15 @@ import {
   type QuestionType,
 } from '@/api'
 import { questionTypeLabel, questionTypeOptions } from '@/utils/format'
+import { useSessionStore } from '@/stores/session'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import QuestionTypeTag from '@/components/QuestionTypeTag.vue'
 
 const route = useRoute()
 const router = useRouter()
+const session = useSessionStore()
+const isAdmin = computed(() => session.hasRole('admin'))
 const editingId = computed(() => (route.params.id ? String(route.params.id) : null))
 
 const loading = ref(true)
@@ -222,6 +225,10 @@ watch(
 )
 
 async function init(): Promise<void> {
+  if (!isAdmin.value) {
+    await router.replace('/teach/question-requests')
+    return
+  }
   loading.value = true
   error.value = ''
   try {
@@ -243,7 +250,7 @@ onMounted(init)
 
 <template>
   <div class="kt-page">
-    <PageHeader :title="editingId ? '编辑题目' : '新建题目'" subtitle="保存前会校验选项与答案的一致性。当前后端尚未交付题库审批接口，本页按原型处理：保存只写草稿，发布由管理员审批。" back>
+    <PageHeader :title="editingId ? '编辑题目' : '新建题目'" subtitle="管理员直接维护正式题库：保存会写正式题与版本/审计；教师请使用题目申请，由管理员审核。" back>
       <template #actions>
         <el-button @click="router.push('/teach/questions')">返回题库</el-button>
         <el-button :loading="saving" @click="submit">保存草稿</el-button>
