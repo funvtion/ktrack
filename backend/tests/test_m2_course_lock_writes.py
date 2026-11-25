@@ -18,7 +18,14 @@ from sqlalchemy.pool import StaticPool
 
 from ktrack.core.security import get_blacklist
 from ktrack.db import Base, get_session
-from ktrack.db.seed import COURSE_ID, DEMO_PASSWORD, seed_database
+from ktrack.db.seed import (
+    CLASS_ID,
+    COURSE_ID,
+    DEMO_PASSWORD,
+    STUDENT_ID,
+    TEACHER_ID,
+    seed_database,
+)
 from ktrack.main import app
 from ktrack.services import permissions
 
@@ -107,7 +114,7 @@ class TestQuestionWritesHoldLock:
     async def test_create_question_locks_course(
         self, client: httpx.AsyncClient, recorder: LockRecorder
     ) -> None:
-        tokens = await _login(client)
+        tokens = await _login(client, "admin_demo")
         resp = await client.post(
             "/api/v1/questions",
             json={
@@ -128,7 +135,7 @@ class TestQuestionWritesHoldLock:
     async def test_soft_delete_question_locks_course(
         self, client: httpx.AsyncClient, recorder: LockRecorder
     ) -> None:
-        tokens = await _login(client)
+        tokens = await _login(client, "admin_demo")
         headers = _auth(tokens)
         qid = await _first_question_id(client, headers)
         resp = await client.delete(f"/api/v1/questions/{qid}", headers=headers)
@@ -138,7 +145,7 @@ class TestQuestionWritesHoldLock:
     async def test_csv_import_locks_course(
         self, client: httpx.AsyncClient, recorder: LockRecorder
     ) -> None:
-        tokens = await _login(client)
+        tokens = await _login(client, "admin_demo")
         csv_body = (
             "code,question_type,stem,knowledge_point_code,options,correct_answer,difficulty\n"
         )
@@ -179,4 +186,69 @@ class TestClassWritesHoldLock:
             headers=_auth(tokens),
         )
         assert resp.status_code == 201, resp.text
+        assert recorder.calls == [COURSE_ID]
+
+
+class TestMembershipWritesHoldLock:
+    """入班、退班、授课关系增删持有课程锁（契约第 7 节，D-C04）。"""
+
+    async def test_remove_member_locks_course(
+        self, client: httpx.AsyncClient, recorder: LockRecorder
+    ) -> None:
+        headers = _auth(await _login(client, "admin_demo"))
+        resp = await client.delete(
+            f"/api/v1/classes/{CLASS_ID}/members/{STUDENT_ID}", headers=headers
+        )
+        assert resp.status_code == 204, resp.text
+        assert recorder.calls == [COURSE_ID]
+
+    async def test_join_class_locks_course(
+        self, client: httpx.AsyncClient, recorder: LockRecorder
+    ) -> None:
+        admin = _auth(await _login(client, "admin_demo"))
+        created = await client.post(
+            "/api/v1/classes",
+            json={"course_id": str(COURSE_ID), "name": "锁校验新班"},
+            headers=admin,
+        )
+        assert created.status_code == 201, created.text
+        class_id = created.json()["id"]
+        invite = await client.post(f"/api/v1/classes/{class_id}/invite-codes", headers=admin)
+        assert invite.status_code == 201, invite.text
+        recorder.calls.clear()
+
+        student = _auth(await _login(client, "student_demo"))
+        joined = await client.post(
+            "/api/v1/classes/join", json={"code": invite.json()["code"]}, headers=student
+        )
+        assert joined.status_code == 200, joined.text
+        assert recorder.calls == [COURSE_ID]
+
+    async def test_grant_class_teacher_locks_course(
+        self, client: httpx.AsyncClient, recorder: LockRecorder
+    ) -> None:
+        headers = _auth(await _login(client, "admin_demo"))
+        resp = await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": str(TEACHER_ID)},
+            headers=headers,
+        )
+        # 关系可能已存在（409），但锁必须在判定前已获取
+        assert resp.status_code in {201, 409}, resp.text
+        assert recorder.calls == [COURSE_ID]
+
+    async def test_revoke_class_teacher_locks_course(
+        self, client: httpx.AsyncClient, recorder: LockRecorder
+    ) -> None:
+        headers = _auth(await _login(client, "admin_demo"))
+        await client.post(
+            f"/api/v1/classes/{CLASS_ID}/teachers",
+            json={"teacher_id": str(TEACHER_ID)},
+            headers=headers,
+        )
+        recorder.calls.clear()
+        resp = await client.delete(
+            f"/api/v1/classes/{CLASS_ID}/teachers/{TEACHER_ID}", headers=headers
+        )
+        assert resp.status_code == 204, resp.text
         assert recorder.calls == [COURSE_ID]
