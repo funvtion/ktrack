@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -73,6 +73,11 @@ async function openResult(row: StudentPublicationSummary): Promise<void> {
     if (generation === resultGeneration) resultLoading.value = false
   }
 }
+
+watch(() => session.user?.id, () => {
+  resultGeneration += 1
+  resultLoading.value = false
+}, { flush: 'sync' })
 
 onMounted(load)
 </script>

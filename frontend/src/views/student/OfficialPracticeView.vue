@@ -332,18 +332,13 @@ async function submit(): Promise<void> {
 }
 
 watch(answers, () => persistDraft(), { deep: true })
-watch(() => session.user?.id, async (id, previous) => {
-  if (id !== previous) {
-    submitGeneration += 1
-    resultGeneration += 1
-    await load()
-  }
-})
-watch(publicationId, async () => {
+watch([accountId, publicationId], () => {
   submitGeneration += 1
   resultGeneration += 1
-  await load()
-})
+  submitting.value = false
+  resultLoading.value = false
+  void load()
+}, { flush: 'sync' })
 
 onMounted(load)
 </script>
