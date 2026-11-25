@@ -1,6 +1,6 @@
 # Windows 演示、初始化与运行手册
 
-本工具包在管理员基础包 `ab33fd2` 之上开发，主干起点为 `8a01a00`。
+本工具包最初在 `8a01a00` 基线上开发。`feat/demo-toolkit-m4` 从 M4 主干 `8a54bd5` 独立接入，启动脚本和演示数据可单独使用。
 使用 Docker 运行 PostgreSQL/Redis，本机运行 FastAPI/Vite；不依赖本机 make，也不依赖 GPU/真实 LLM。
 
 ## 首次准备
@@ -137,11 +137,12 @@ uv run --no-sync python backend/scripts/seed_demo_extended.py --bootstrap --appl
 
 ## 管理员演示流程
 
+部署包含管理员基础管理包时，可以演示以下功能。工具包单独部署时，可从 `/courses` 查看演示课程与题库，核对 10 个知识点和 50 道题。
+
 1. 关闭 Mock，以 admin_demo 登录 `/admin/stats`，检查真实基础计数；用户总数应为初始 17，学生 15。人工新增数据后以实际统计为准。
 2. `/admin/users` 按学生筛选，检查第一页 10 人、第二页 5 人，再搜索“林思远”。
 3. 如需演示角色变更，先单独注册临时演示账号，再替换该账号角色；不要用唯一管理员演示降权。
 4. `/admin/audit` 用 `user.role.update` 和操作者/日期筛选，查看旧→新角色摘要。
 5. 查看 `/courses` 中的演示课程及题库，核对 10 知识点和 50 题。
 
-日志没有历史角色/结果字段时显示“未记录”。系统参数、审核发布、正式作答、BKT 重建等以成员对应分支交付为准，不把 Mock 页面当成已接入业务。
-管理员基础包详情见 [管理员基础管理说明](admin-basic-management-20261124.md)。
+日志缺少历史角色或结果字段时显示“未记录”。管理员基础管理包的仓库说明位于 `docs/admin-basic-management-20261124.md`。

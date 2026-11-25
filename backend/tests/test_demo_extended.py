@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter
+from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, event, func, select
-from test_admin_basic_api import setup_db as setup_db
+from pytest_asyncio import fixture as async_fixture
+from sqlalchemy import delete, event, func, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import StaticPool
 
 from ktrack.db import Base
 from ktrack.db.demo_extended import (
@@ -17,10 +27,43 @@ from ktrack.db.demo_extended import (
     seed_extended,
 )
 from ktrack.db.models import ClassMember, KnowledgePoint, Question, User, UserRole
-from ktrack.db.seed import ADMIN_ID, CLASS_ID, COURSE_ID, STUDENT_ID
+from ktrack.db.seed import ADMIN_ID, CLASS_ID, COURSE_ID, STUDENT_ID, seed_database
+
+SeededDatabase = tuple[async_sessionmaker[AsyncSession], AsyncEngine]
 
 
-async def counts(factory: object) -> list[int]:
+@async_fixture
+async def demo_db() -> AsyncIterator[SeededDatabase]:
+    pg_url = os.environ.get("DEMO_EXTENDED_PG_URL") or os.environ.get("ADMIN_BASIC_PG_URL")
+    schema = "demo_extended_" + uuid4().hex
+    if pg_url:
+        if not (make_url(pg_url).database or "").endswith("_test"):
+            raise RuntimeError("Demo data tests require an independent *_test database")
+        engine = create_async_engine(
+            pg_url, connect_args={"server_settings": {"search_path": schema}}
+        )
+    else:
+        engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+
+    try:
+        async with engine.begin() as connection:
+            if pg_url:
+                await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await connection.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            await seed_database(session)
+        yield factory, engine
+    finally:
+        try:
+            if pg_url:
+                async with engine.begin() as connection:
+                    await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        finally:
+            await engine.dispose()
+
+
+async def counts(factory: async_sessionmaker[AsyncSession]) -> list[int]:
     async with factory() as session:
         return [
             int(await session.scalar(select(func.count()).select_from(model)))
@@ -28,8 +71,8 @@ async def counts(factory: object) -> list[int]:
         ]
 
 
-async def test_preview_and_idempotent_apply(setup_db: tuple) -> None:
-    _, factory, _ = setup_db
+async def test_preview_and_idempotent_apply(demo_db: SeededDatabase) -> None:
+    factory, _ = demo_db
     async with factory() as session, session.begin():
         plan = await seed_extended(session)
         assert plan["additions"] == {
@@ -57,8 +100,10 @@ async def test_preview_and_idempotent_apply(setup_db: tuple) -> None:
         }
 
 
-async def test_existing_edits_roles_passwords_and_retirements_preserved(setup_db: tuple) -> None:
-    _, factory, _ = setup_db
+async def test_existing_edits_roles_passwords_and_retirements_preserved(
+    demo_db: SeededDatabase,
+) -> None:
+    factory, _ = demo_db
     data = load_demo_data()
     student_id = UUID(data["students"][2]["id"])
     question_id = UUID(data["questions"][0]["id"])
@@ -94,8 +139,8 @@ async def test_existing_edits_roles_passwords_and_retirements_preserved(setup_db
         assert not await session.get(ClassMember, {"class_id": CLASS_ID, "user_id": student_id})
 
 
-async def test_conflicting_code_fails_without_partial_data(setup_db: tuple) -> None:
-    _, factory, _ = setup_db
+async def test_conflicting_code_fails_without_partial_data(demo_db: SeededDatabase) -> None:
+    factory, _ = demo_db
     async with factory() as session, session.begin():
         data = load_demo_data()
         code = next(q["code"] for q in data["questions"] if q["code"].startswith("DEMO24-PROB"))
@@ -118,8 +163,8 @@ async def test_conflicting_code_fails_without_partial_data(setup_db: tuple) -> N
     assert await counts(factory) == [5, 6, 3]
 
 
-async def test_failure_after_new_points_flush_rolls_back(setup_db: tuple) -> None:
-    _, factory, engine = setup_db
+async def test_failure_after_new_points_flush_rolls_back(demo_db: SeededDatabase) -> None:
+    factory, engine = demo_db
 
     def fail_questions(
         _conn: object, _cursor: object, statement: str, _params: object, _ctx: object, _many: bool
@@ -140,8 +185,10 @@ async def test_failure_after_new_points_flush_rolls_back(setup_db: tuple) -> Non
     assert await counts(factory) == [10, 50, 17]
 
 
-async def test_bootstrap_only_empty_database_and_preserves_existing_roles(setup_db: tuple) -> None:
-    _, factory, engine = setup_db
+async def test_bootstrap_only_empty_database_and_preserves_existing_roles(
+    demo_db: SeededDatabase,
+) -> None:
+    factory, engine = demo_db
     async with factory() as session, session.begin():
         await session.execute(delete(UserRole).where(UserRole.user_id == STUDENT_ID))
         session.add(UserRole(user_id=STUDENT_ID, role="teacher"))
