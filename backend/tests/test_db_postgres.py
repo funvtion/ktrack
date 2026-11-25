@@ -202,9 +202,8 @@ async def _login_token(client: httpx.AsyncClient, username: str) -> str:
 async def test_revocation_blocks_inflight_grant(monkeypatch: pytest.MonkeyPatch) -> None:
     """F-R1 / D-并发撤权：撤权事务提交后，旧教师的在途添人请求必须 403 且不落库。
 
-    交错方式与验收探针一致：教师 POST 添加第三人，服务层写入前暂停；另一条真实
-    连接上的管理员 DELETE 撤销该教师关系并提交；恢复 POST 后断言被拒。验证的是
-    「授权判定内嵌在写入语句」的同权规则，不是整段行锁。
+    教师请求通过入口权限检查后，在获取课程锁之前暂停。管理员通过另一条真实
+    连接持锁撤权并提交。教师随后获取同一把锁，写入时必须按撤权后的状态拒绝。
     """
     test_url = get_settings().test_database_url
     assert _database_name(test_url).endswith("_test"), "安全护栏：拒绝在非测试库执行"
@@ -229,21 +228,17 @@ async def test_revocation_blocks_inflight_grant(monkeypatch: pytest.MonkeyPatch)
 
     entered, resume = asyncio.Event(), asyncio.Event()
     pids: set[int] = set()
-    original_add = permissions.add_class_teacher
-    original_remove = permissions.remove_class_teacher
+    original_lock = permissions.lock_course
 
-    async def pause_add(session, **kwargs):
+    async def pause_first_lock(session, *, course_id):
         pids.add(await session.scalar(text("select pg_backend_pid()")))
-        entered.set()
-        await asyncio.wait_for(resume.wait(), 10)
-        return await original_add(session, **kwargs)
+        # 教师的 POST 先到这里。唤醒撤权请求时，教师事务还未持有课程锁。
+        if not entered.is_set():
+            entered.set()
+            await asyncio.wait_for(resume.wait(), 10)
+        return await original_lock(session, course_id=course_id)
 
-    async def track_remove(session, **kwargs):
-        pids.add(await session.scalar(text("select pg_backend_pid()")))
-        return await original_remove(session, **kwargs)
-
-    monkeypatch.setattr(permissions, "add_class_teacher", pause_add)
-    monkeypatch.setattr(permissions, "remove_class_teacher", track_remove)
+    monkeypatch.setattr(permissions, "lock_course", pause_first_lock)
 
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     try:
@@ -277,9 +272,12 @@ async def test_revocation_blocks_inflight_grant(monkeypatch: pytest.MonkeyPatch)
             removed_code: int | None = None
             try:
                 await asyncio.wait_for(entered.wait(), 10)
-                removed = await client.delete(
-                    f"/api/v1/classes/{CLASS_ID}/teachers/{TEACHER_ID}",
-                    headers=admin_headers,
+                removed = await asyncio.wait_for(
+                    client.delete(
+                        f"/api/v1/classes/{CLASS_ID}/teachers/{TEACHER_ID}",
+                        headers=admin_headers,
+                    ),
+                    10,
                 )
                 removed_code = removed.status_code
             finally:
