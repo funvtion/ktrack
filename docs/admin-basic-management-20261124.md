@@ -1,7 +1,7 @@
 # 管理员基础管理包
 
-日期：2026-11-24。基线：CNB `master@8a01a003ee62ea0ee2ca354f1b4d414dee67ab09`。
-本地开发分支：`feat/admin-basic-management-20261124`。本包尚未推送、合并，也未写入 Apifox。
+初版日期：2026-11-24。合并评审基线：CNB `master@8a54bd5`。
+评审分支：`feat/admin-management-m4`（CNB MR #26）。
 
 ## 交付边界
 
@@ -28,7 +28,8 @@
 分页响应统一为 `{items,total,page,page_size}`。空查询返回 `items=[]`；页码超过末页仍返回真实 total。
 用户按 `created_at DESC,id ASC` 排序，日志按 `created_at DESC,id DESC` 排序。
 关键字做去首尾空白、大小写不敏感的字面子串匹配，`%`/`_` 不作为通配符；日志 action 是精确匹配。
-日志日期是北京时间自然日，包含结束日，通过 UTC 半开区间比较；倒置区间或不能计算次日的结束日期返回 422。
+日志日期是北京时间自然日，包含结束日，通过 UTC 半开区间比较。
+倒置区间、开始日期 `0001-01-01`（转换 UTC 会越界）或结束日期 `9999-12-31`（无法计算次日）返回 422，`detail` 为 `invalid date range`。
 
 用户条目示例：
 
@@ -88,7 +89,7 @@ A/B 后续业务可复用 audit_logs，并在 details 明确记录当时 `actor_
 - 不修改 C 的共享 `api/types.ts`、API 总导出、菜单或路由；已有三个管理页面直接接入。
 - `api/v1.py` 仅挂载独立 admin router；A 后续新增 router 时保留两方挂载。
 - `api/auth.py` 仅向既有角色服务传操作者 ID；`services/auth.py` 仅角色分配增加行锁与审计。
-- `db/models.py` 仅为 AuditLog 主键增加 SQLite Integer variant，使内存测试可自增；PostgreSQL 仍是 BIGINT，自增/DDL 不变，不新增 migration，不占用 A 的 0007。
+- 评审分支沿用主干的 AuditLog 主键定义。内存测试使用 SQLite Integer 自增，PostgreSQL 使用 BIGINT。本包无模型或迁移文件变更。
 - 不向 Apifox 自动导入；本地 `/api/openapi.json` 已包含这些接口，交付后由统一维护人同步已接受的契约。
 
 ## 本地使用与验收
@@ -116,10 +117,10 @@ uv run --no-sync python -m pylint --rcfile=.pylintrc backend/src/ktrack backend/
 前端执行 `npm run lint`、`npm run build`、`npm run test:mock`。
 真实 PG：先配置 ADMIN_BASIC_PG_URL 指向独立、空的 `*_test` 数据库，再运行 `pytest backend/tests/test_admin_basic_api.py -q`；每项测试创建/清理自己的随机 schema，不操作 public/演示库。
 
-本轮记录：非慢速回归 334 passed、0 failed、0 skipped、3 deselected，覆盖率 78.47%；独立 PG 15 passed；真实浏览器只读检查 6 组通过，无页面 JS 错误。
+初版本地记录（2026-11-24）：非慢速回归 334 passed、0 failed、0 skipped、3 deselected，覆盖率 78.47%；独立 PG 15 passed；真实浏览器只读检查 6 组通过，无页面 JS 错误。
 扩充至 15 名学生后，另完成 4 组真实浏览器检查：学生过滤总数 15、第一页 10 人、第二页 5 人、姓名搜索重置页码及恢复全部 17 个账号。
 Ruff、Black 全仓检查（81 文件）、mypy（52 源文件）、Pylint（10.00/10）、内容守卫和 diff --check 均通过；前端 lint/build/68 项 Mock 冒烟通过。构建保留既有大包体积提示，未扩大本包至构建优化。
-唯一迁移 head 为 20261103_0006；对实际本机 PostgreSQL 执行 alembic check，结果为 No new upgrade operations detected。
+初版基线的迁移 head 为 `20261103_0006`，本机 PostgreSQL 的 `alembic check` 当时未发现新迁移操作。评审基线的迁移 head 为 `20261123_0008`，本包沿用该迁移链。
 相对本轮获取的 A@bce4be3、C@c6abd7e、B@db07041：A 与本包仅共同修改 models.py，仓库外副本三方合并无冲突；C/B 无同名修改文件。这是当前提交的文本预检，不替代成员后续提交后的集成验收。
 聚焦管理员+认证早期一轮 58 passed，不与上述回归数字相加。PG 使用 ORM 创建隔离 schema；本包没有新迁移，迁移状态另检查，不能把它写成新增迁移升级验收。
 浏览器验证登录、统计、用户列表/搜索/角色筛选、审计空态和工作台；角色写入、失败回滚、并发及实时撤权由隔离 API/PG 用例验证，没有修改演示账号角色。

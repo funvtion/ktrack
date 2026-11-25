@@ -40,7 +40,8 @@ async def audit_logs(
     start: date | None = Query(None, alias="from"),
     end: date | None = Query(None, alias="to"),
 ) -> dict:
-    if (start and end and start > end) or end == date.max:
+    # 北京时间的下界转 UTC 会落到前一天，结束日的上界需要计算次日。
+    if start == date.min or end == date.max or (start and end and start > end):
         raise HTTPException(status_code=422, detail="invalid date range")
     return await service.list_audit_logs(
         session, page=page, size=size, actor=actor, action=action, start=start, end=end

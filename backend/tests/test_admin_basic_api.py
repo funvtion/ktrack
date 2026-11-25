@@ -135,6 +135,8 @@ async def test_users_paging_literal_search_and_teacher_classes(setup_db: tuple) 
         ("/admin/audit-logs", {"size": 0}),
         ("/admin/audit-logs", {"from": "2026-11-25", "to": "2026-11-24"}),
         ("/admin/audit-logs", {"from": "invalid"}),
+        ("/admin/audit-logs", {"from": "0001-01-01"}),
+        ("/admin/audit-logs", {"to": "9999-12-31"}),
     ],
 )
 async def test_invalid_queries(setup_db: tuple, path: str, query: dict) -> None:
