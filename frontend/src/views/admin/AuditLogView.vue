@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { adminApi, type AuditLog, type Role } from '@/api'
+import { adminApi, type Role } from '@/api'
+import type { AdminAuditLog as AuditLog } from '@/api/adminTypes'
 import { formatDateTime, roleLabel } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -11,6 +12,7 @@ const rows = ref<AuditLog[]>([])
 const total = ref(0)
 const page = ref(1)
 const size = ref(12)
+let requestId = 0
 
 const filters = reactive({
   actor: '',
@@ -19,6 +21,7 @@ const filters = reactive({
 })
 
 async function load(): Promise<void> {
+  const currentRequest = ++requestId
   loading.value = true
   error.value = ''
   try {
@@ -31,12 +34,13 @@ async function load(): Promise<void> {
       from: from || undefined,
       to: to || undefined,
     })
+    if (currentRequest !== requestId) return
     rows.value = result.items
     total.value = result.total
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '审计日志加载失败'
+    if (currentRequest === requestId) error.value = err instanceof Error ? err.message : '审计日志加载失败'
   } finally {
-    loading.value = false
+    if (currentRequest === requestId) loading.value = false
   }
 }
 
@@ -48,7 +52,8 @@ function resetFilters(): void {
   void load()
 }
 
-function roleText(role: Role | 'system'): string {
+function roleText(role: Role | 'system' | null): string {
+  if (!role) return '角色未记录'
   return role === 'system' ? '系统' : roleLabel[role]
 }
 
@@ -75,7 +80,7 @@ onMounted(load)
 
 <template>
   <div class="kt-page">
-    <PageHeader title="审计日志" subtitle="角色变更、参数调整、组卷发布等关键写操作统一记录；日志中不记录明文口令与令牌。">
+    <PageHeader title="审计日志" subtitle="查询数据库已有日志；本包记录角色变更，其他业务由对应模块接入。历史角色与结果缺失时显示未记录。">
       <template #actions>
         <el-button @click="load">刷新</el-button>
       </template>
@@ -83,7 +88,7 @@ onMounted(load)
 
     <section class="kt-card kt-card--pad">
       <div class="filters">
-        <el-input v-model="filters.actor" placeholder="操作者姓名" clearable class="filters__item" @keyup.enter="page = 1; load()" />
+        <el-input v-model="filters.actor" placeholder="操作者姓名或用户名" clearable class="filters__item" @keyup.enter="page = 1; load()" />
         <el-input v-model="filters.action" placeholder="动作，如 params.update" clearable class="filters__item" @keyup.enter="page = 1; load()" />
         <el-date-picker
           v-model="filters.range"
@@ -135,8 +140,8 @@ onMounted(load)
           <el-table-column prop="detail" label="详情" min-width="240" show-overflow-tooltip />
           <el-table-column label="结果" width="90">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.result === 'success' ? 'success' : 'danger'">
-                {{ row.result === 'success' ? '成功' : '失败' }}
+              <el-tag size="small" :type="row.result === 'success' ? 'success' : row.result === 'failure' ? 'danger' : 'info'">
+                {{ row.result === 'success' ? '成功' : row.result === 'failure' ? '失败' : '未记录' }}
               </el-tag>
             </template>
           </el-table-column>
@@ -160,7 +165,7 @@ onMounted(load)
       :closable="false"
       show-icon
       title="日志保留与敏感字段"
-      description="日志保留策略由部署侧决定；DETAIL 字段只记录业务上下文，不含口令、令牌、完整 DSN。"
+      description="日期按北京时间筛选，包含结束日。详情仅展示允许的角色、状态和数量摘要，不直接返回原始 JSON。"
     />
   </div>
 </template>

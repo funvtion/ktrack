@@ -8,8 +8,6 @@ import {
   learningApi,
   questionApi,
   adminApi,
-  type AdminStats,
-  type AuditLog,
   type AttemptHistoryItem,
   type ClassGroup,
   type LearningCurve,
@@ -17,6 +15,7 @@ import {
   type TestPaper,
   type WrongQuestion,
 } from '@/api'
+import type { AdminBasicStats as AdminStats, AdminAuditLog as AuditLog } from '@/api/adminTypes'
 import { useSessionStore } from '@/stores/session'
 import { formatDateTime, percent } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
@@ -189,8 +188,8 @@ onMounted(load)
             试卷发布前请检查难度分布是否可行。
           </template>
           <template v-else>
-            角色变更、参数调整与危险操作都会写入审计日志。
-            修改 BKT 参数会影响后续作答的掌握度计算，请谨慎。
+            查看平台基础统计、管理用户角色并查询已有审计记录。
+            课程追踪参数与其他业务管理随对应模块接入。
           </template>
         </p>
         <div class="hero__actions">
@@ -366,8 +365,8 @@ onMounted(load)
         <div class="kt-grid kt-grid--4 dashboard__stats">
           <StatCard label="用户总数" :value="stats?.user_count ?? 0" unit="人" tone="primary" :hint="`学生 ${stats?.student_count ?? 0} · 教师 ${stats?.teacher_count ?? 0}`" />
           <StatCard label="课程 / 题目" :value="`${stats?.course_count ?? 0} / ${stats?.question_count ?? 0}`" tone="success" />
-          <StatCard label="作答总量" :value="stats?.attempt_count ?? 0" unit="次" tone="warning" />
-          <StatCard label="全局平均掌握度" :value="percent(stats?.avg_mastery)" tone="danger" hint="所有学生所有知识点" />
+          <StatCard label="作答总量" :value="stats?.attempt_count ?? '暂未接入'" tone="warning" />
+          <StatCard label="全局平均掌握度" :value="stats?.avg_mastery == null ? '暂未接入' : percent(stats.avg_mastery)" tone="danger" hint="等待追踪统计接入" />
         </div>
 
         <div class="kt-grid dashboard__main">
@@ -378,7 +377,7 @@ onMounted(load)
                 v-for="log in logs"
                 :key="log.id"
                 :timestamp="formatDateTime(log.created_at)"
-                :type="log.result === 'success' ? 'success' : 'danger'"
+                :type="log.result === 'success' ? 'success' : log.result === 'failure' ? 'danger' : 'info'"
               >
                 <div class="log-line">
                   <strong>{{ log.action }}</strong>

@@ -33,6 +33,7 @@ from ..core.security import (
     verify_password,
 )
 from ..db.models import (
+    AuditLog,
     ClassGroup,
     ClassMember,
     ClassTeacher,
@@ -216,12 +217,30 @@ async def get_me(session: AsyncSession, *, user_id: UUID) -> dict:
     return await _user_out(session, user)
 
 
-async def assign_role(session: AsyncSession, *, target_user_id: UUID, role: str) -> dict:
-    target = await _get_user(session, target_user_id)
+async def assign_role(
+    session: AsyncSession, *, target_user_id: UUID, role: str, actor_id: UUID | None = None
+) -> dict:
+    target = await session.scalar(select(User).where(User.id == target_user_id).with_for_update())
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="user not found")
+    before_roles = sorted(await _user_roles(session, target_user_id))
     await session.execute(delete(UserRole).where(UserRole.user_id == target_user_id))
     session.add(UserRole(user_id=target_user_id, role=role))
+    if actor_id is not None:
+        session.add(
+            AuditLog(
+                actor_user_id=actor_id,
+                action="user.role.update",
+                object_type="user",
+                object_id=str(target_user_id),
+                details={
+                    "actor_role": "admin",
+                    "result": "success",
+                    "before_roles": before_roles,
+                    "after_roles": [role],
+                },
+            )
+        )
     await session.commit()
     fresh = await _get_user(session, target_user_id)
     assert fresh is not None

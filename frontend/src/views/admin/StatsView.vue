@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { EChartsOption } from 'echarts'
-import { adminApi, type AdminStats } from '@/api'
-import { percent } from '@/utils/format'
+import { adminApi } from '@/api'
+import type { AdminBasicStats as AdminStats } from '@/api/adminTypes'
 import AsyncState from '@/components/AsyncState.vue'
 import EChart from '@/components/EChart.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -41,7 +41,8 @@ const contentOption = computed<EChartsOption>(() => {
   const rows = [
     { name: '课程', value: stats.value?.course_count ?? 0 },
     { name: '题目', value: stats.value?.question_count ?? 0 },
-    { name: '作答', value: stats.value?.attempt_count ?? 0 },
+    { name: '知识点', value: stats.value?.knowledge_point_count ?? 0 },
+    { name: '班级', value: stats.value?.class_count ?? 0 },
   ]
   return {
     title: { text: '内容规模', left: 0, textStyle: { fontSize: 13, fontWeight: 600, color: '#56637a' } },
@@ -62,7 +63,7 @@ const contentOption = computed<EChartsOption>(() => {
         barWidth: 18,
         data: rows.map((row, index) => ({
           value: row.value,
-          itemStyle: { color: ['#2f6bff', '#14b8a6', '#f59e0b'][index], borderRadius: [0, 6, 6, 0] },
+          itemStyle: { color: ['#2f6bff', '#14b8a6', '#f59e0b', '#8b5cf6'][index], borderRadius: [0, 6, 6, 0] },
         })),
         label: { show: true, position: 'right', fontSize: 11, color: '#56637a' },
       },
@@ -87,7 +88,7 @@ onMounted(load)
 
 <template>
   <div class="kt-page">
-    <PageHeader title="数据看板" subtitle="平台规模与全局掌握度的概览指标；统计口径见页面底部说明，避免与学情页出现两个不同的「平均掌握度」。">
+    <PageHeader title="数据看板" subtitle="用户、课程、知识点、班级和题目的实时统计；作答与知识追踪指标待业务模块接入。">
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
@@ -95,17 +96,17 @@ onMounted(load)
 
     <AsyncState :loading="loading" :error="error" @retry="load">
       <div class="kt-grid kt-grid--4 stats-row">
-        <StatCard label="用户总数" :value="stats?.user_count ?? 0" unit="人" tone="primary" :hint="`今日活跃 ${stats?.active_today ?? 0} 人`" />
+        <StatCard label="用户总数" :value="stats?.user_count ?? 0" unit="人" tone="primary" hint="包含正常及已停用账号" />
         <StatCard label="课程数" :value="stats?.course_count ?? 0" unit="门" tone="success" />
         <StatCard label="题目总量" :value="stats?.question_count ?? 0" unit="道" tone="warning" />
-        <StatCard label="作答总量" :value="stats?.attempt_count ?? 0" unit="次" tone="info" />
+        <StatCard label="知识点" :value="stats?.knowledge_point_count ?? '—'" unit="个" tone="info" />
       </div>
 
       <div class="kt-grid kt-grid--4 stats-row">
         <StatCard label="学生" :value="stats?.student_count ?? 0" unit="人" tone="success" />
         <StatCard label="教师" :value="stats?.teacher_count ?? 0" unit="人" tone="primary" />
         <StatCard label="管理员" :value="stats?.admin_count ?? 0" unit="人" tone="danger" hint="含当前账号" />
-        <StatCard label="全局平均掌握度" :value="percent(stats?.avg_mastery)" tone="warning" hint="所有学生所有知识点" />
+        <StatCard label="班级" :value="stats?.class_count ?? '—'" unit="个" tone="warning" />
       </div>
 
       <div class="kt-grid stats-charts">
@@ -120,18 +121,17 @@ onMounted(load)
       <section class="kt-card kt-card--pad">
         <div class="kt-section-title">指标口径</div>
         <el-descriptions :column="1" border size="small">
-          <el-descriptions-item label="平均掌握度">
-            取 <span class="kt-mono">mastery_snapshots</span> 或当前掌握度表中所有
-            (学生 × 知识点) 非空值的算术平均；无作答记录的知识点不计入分母。
+          <el-descriptions-item label="用户与角色">
+            用户总数包含已停用账号；各角色按当前角色关联计数。历史多角色账号可能同时计入多个角色。
           </el-descriptions-item>
-          <el-descriptions-item label="作答总量">
-            按 <span class="kt-mono">attempts</span> 行数统计，包含历史演示数据与本次会话提交。
+          <el-descriptions-item label="题目总量">
+            包含草稿、已发布和停用题目，排除软删除；课程、知识点和班级按现有记录统计。
           </el-descriptions-item>
-          <el-descriptions-item label="今日活跃">
-            当日有登录或提交作答的去重用户数（演示数据中是固定值）。
+          <el-descriptions-item label="暂未接入">
+            作答总量、平均掌握度和今日活跃尚未接入完整业务统计，不以 0 代替。请等待作答与追踪模块集成。
           </el-descriptions-item>
           <el-descriptions-item label="数据来源">
-            学生与课程来自种子数据；作答会随演示实时累加，因此刷新后数字会变化，这是预期行为。
+            关闭 Mock 时读取当前数据库，点击刷新重新统计。演示模式数据仅用于界面演示。
           </el-descriptions-item>
         </el-descriptions>
       </section>
