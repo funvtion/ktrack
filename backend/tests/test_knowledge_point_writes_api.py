@@ -260,6 +260,8 @@ class TestDeleteKnowledgePoint:
         )
         assert created.status_code == 201, created.text
         kp_id = created.json()["id"]
+        # M4 契约 3.8：正式题写入口仅管理员（教师走申请）
+        admin = await _login(client, "admin_demo")
         question = await client.post(
             "/api/v1/questions",
             json={
@@ -272,7 +274,7 @@ class TestDeleteKnowledgePoint:
                 "correct_answer": {"answer": True},
                 "difficulty": 1,
             },
-            headers=_auth(tokens),
+            headers=_auth(admin),
         )
         assert question.status_code == 201, question.text
         blocked = await client.delete(f"/api/v1/knowledge-points/{kp_id}", headers=_auth(tokens))

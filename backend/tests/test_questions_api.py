@@ -90,6 +90,14 @@ async def _teacher(client: httpx.AsyncClient) -> dict[str, str]:
     return _auth(await _login(client, "teacher_demo"))
 
 
+async def _admin(client: httpx.AsyncClient) -> dict[str, str]:
+    """题库/组卷写用例的管理员 token（M4 契约 3.8：正式题写入口仅管理员）。
+
+    教师侧写请求 403 的回归覆盖见 test_question_requests_api.py。
+    """
+    return _auth(await _login(client, "admin_demo"))
+
+
 async def _student(client: httpx.AsyncClient) -> dict[str, str]:
     return _auth(await _login(client, "student_demo"))
 
@@ -292,7 +300,7 @@ async def _create(
 
 class TestQuestionCrud:
     async def test_create_four_types_ok(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         for i, qtype in enumerate(["single_choice", "multiple_choice", "true_false", "fill_blank"]):
             resp = await _create(client, headers, qtype=qtype, code=f"Q-T{i}")
             assert resp.status_code == 201, resp.text
@@ -302,7 +310,7 @@ class TestQuestionCrud:
             assert body["knowledge_point_id"] == str(KP_LINEAR)
 
     async def test_invalid_answers_422(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         cases = [
             ("single_choice", {"choices": ["A", "B"]}, {"choice": "C"}),  # 答案不在选项
             ("multiple_choice", {"choices": ["A", "B"]}, {"choices": ["A", "C"]}),  # 越界
@@ -317,13 +325,13 @@ class TestQuestionCrud:
             assert resp.status_code == 422, f"{qtype}: {resp.text}"
 
     async def test_duplicate_code_in_course_409(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         await _create(client, headers, code="Q-DUP")
         resp = await _create(client, headers, code="Q-DUP")
         assert resp.status_code == 409
 
     async def test_unknown_kp_422(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await _create(client, headers, kp=UUID("99999999-0000-0000-0000-000000000000"))
         assert resp.status_code == 422
 
@@ -333,7 +341,7 @@ class TestQuestionCrud:
         assert resp.status_code == 403
 
     async def test_update_question(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         created = (await _create(client, headers, code="Q-UPD")).json()
         resp = await client.put(
             f"/api/v1/questions/{created['id']}",
@@ -347,7 +355,7 @@ class TestQuestionCrud:
         assert body["difficulty"] == 4
 
     async def test_delete_soft_and_hide(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         created = (await _create(client, headers, code="Q-DEL")).json()
         resp = await client.delete(f"/api/v1/questions/{created['id']}", headers=headers)
         assert resp.status_code == 204
@@ -363,7 +371,7 @@ class TestQuestionCrud:
 
 class TestQuestionFilter:
     async def test_filter_combinations(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         await _create(client, headers, code="Q-F1", kp=KP_LINEAR, difficulty=1)
         await _create(client, headers, code="Q-F2", kp=KP_QUAD, difficulty=5)
         await _create(client, headers, code="Q-F3", kp=KP_LINEAR, difficulty=5)
@@ -390,7 +398,7 @@ class TestQuestionFilter:
 
 class TestGenerateAndTest:
     async def test_generate_ok(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/tests/generate",
             json={
@@ -408,7 +416,7 @@ class TestGenerateAndTest:
 
     async def test_generate_unknown_knowledge_point_is_422(self, client: httpx.AsyncClient) -> None:
         """旧口径回归：组卷入参知识点不存在仍返回 422，不被锁前查询改成 404。"""
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/tests/generate",
             json={
@@ -421,7 +429,7 @@ class TestGenerateAndTest:
         assert resp.json()["detail"] == "knowledge point not found"
 
     async def test_generate_uses_same_course_descendants(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/tests/generate",
             json={
@@ -434,7 +442,7 @@ class TestGenerateAndTest:
         assert [row["code"] for row in resp.json()["questions"]] == ["Q-LINEAR-1"]
 
     async def test_generate_unsolvable_returns_conflict(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/tests/generate",
             json={
@@ -450,7 +458,7 @@ class TestGenerateAndTest:
         assert "难度 3" in body["conflict_reason"]
 
     async def test_create_test_persists(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         q1 = (await _create(client, headers, code="Q-P1", qtype="fill_blank", difficulty=1)).json()
         q2 = (await _create(client, headers, code="Q-P2", qtype="fill_blank", difficulty=2)).json()
         resp = await client.post(
@@ -467,7 +475,7 @@ class TestGenerateAndTest:
         assert sum(q["score"] for q in body["questions"]) == 100
 
     async def test_delete_referenced_question_409(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         q = (await _create(client, headers, code="Q-REF", qtype="fill_blank")).json()
         await client.post(
             "/api/v1/tests",
@@ -504,7 +512,7 @@ class TestCsvImport:
     )
 
     async def test_import_ok(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/questions/import",
             data={"course_id": str(COURSE_ID)},
@@ -518,7 +526,7 @@ class TestCsvImport:
         assert body["errors"] == []
 
     async def test_import_row_level_errors(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/questions/import",
             data={"course_id": str(COURSE_ID)},
@@ -532,7 +540,7 @@ class TestCsvImport:
         assert {e["row"] for e in body["errors"]} == {3, 4}
 
     async def test_import_invalid_columns_422(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.post(
             "/api/v1/questions/import",
             data={"course_id": str(COURSE_ID)},
@@ -544,7 +552,7 @@ class TestCsvImport:
 
 class TestStats:
     async def test_stats_by_kp(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         # seed: LINEAR 下有 2 道 fill_blank（难度 1、2）
         resp = await client.get(
             f"/api/v1/questions/stats?knowledge_point_id={KP_LINEAR}", headers=headers
@@ -556,7 +564,7 @@ class TestStats:
         assert body["by_type"] == {"fill_blank": 2}
 
     async def test_stats_unknown_kp_404(self, client: httpx.AsyncClient) -> None:
-        headers = await _teacher(client)
+        headers = await _admin(client)
         resp = await client.get(
             "/api/v1/questions/stats?knowledge_point_id=99999999-0000-0000-0000-000000000000",
             headers=headers,
@@ -569,7 +577,7 @@ class TestReviewRegressions:
 
     async def test_student_list_hides_answer_and_draft(self, client: httpx.AsyncClient) -> None:
         # P1-1：学生视角不含 correct_answer 字段，且看不到草稿题
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         created = (await _create(client, teacher, code="Q-DRAFT-1", qtype="fill_blank")).json()
         assert created["status"] == "draft"
         student = await _student(client)
@@ -584,7 +592,7 @@ class TestReviewRegressions:
         self, client: httpx.AsyncClient
     ) -> None:
         # P1-5：draft → published 后学生可见且可被组卷抽到
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         q = (
             await _create(
                 client, teacher, code="Q-PUB-1", qtype="fill_blank", kp=KP_LINEAR, difficulty=1
@@ -626,7 +634,7 @@ class TestReviewRegressions:
 
     async def test_retire_is_terminal_and_cannot_publish(self, client: httpx.AsyncClient) -> None:
         # P1-5：停用（retired）为终态，不可再发布
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         q = (
             await _create(client, teacher, code="Q-RET-1", qtype="fill_blank", kp=KP_LINEAR)
         ).json()
@@ -641,7 +649,7 @@ class TestReviewRegressions:
 
     async def test_knowledge_point_must_belong_to_course(self, client: httpx.AsyncClient) -> None:
         # P2-6：跨课程知识点关联 → 422
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         session_gen = app.dependency_overrides[get_session]()
         session = await anext(session_gen)
         other_course_id = UUID("20000000-0000-0000-0000-000000000099")
@@ -678,7 +686,7 @@ class TestReviewRegressions:
 
     async def test_update_to_taken_code_409(self, client: httpx.AsyncClient) -> None:
         # P2-7：更新时撞上他人编码 → 409（且排除自身）
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         await _create(client, teacher, code="Q-TAKEN")
         mine = (await _create(client, teacher, code="Q-MINE")).json()
         resp = await client.put(
@@ -697,7 +705,7 @@ class TestReviewRegressions:
 
     async def test_soft_deleted_code_not_reusable(self, client: httpx.AsyncClient) -> None:
         # P2-7：软删后编码仍占用（查重含软删记录，与 DB 唯一约束一致）
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         q = (await _create(client, teacher, code="Q-SOFTDEL")).json()
         await client.delete(f"/api/v1/questions/{q['id']}", headers=teacher)
         resp = await _create(client, teacher, code="Q-SOFTDEL")
@@ -705,7 +713,7 @@ class TestReviewRegressions:
 
     async def test_csv_unknown_type_is_row_error(self, client: httpx.AsyncClient) -> None:
         # P2-8：未知题型 → 行级错误（不再 500），前后合法行照常导入
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         csv_text = (
             "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
             "single_choice,Q-CSV-OK2,合法行,LINEAR,A|B,A,2\r\n"
@@ -726,7 +734,7 @@ class TestReviewRegressions:
 
     async def test_csv_missing_cell_is_row_error(self, client: httpx.AsyncClient) -> None:
         # P2-9：缺字段行 → 行级错误（不再 500）
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         csv_text = (
             "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
             "single_choice,Q-CSV-GAP,缺字段行,LINEAR,A|B,,2\r\n"
@@ -745,7 +753,7 @@ class TestReviewRegressions:
 
     async def test_multiple_choice_non_string_element_422(self, client: httpx.AsyncClient) -> None:
         # P2-10：多选元素为 dict/list 时不再触发 set() TypeError → 500
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         resp = await _create(
             client,
             teacher,
@@ -758,7 +766,7 @@ class TestReviewRegressions:
 
     async def test_invalid_uuid_path_422(self, client: httpx.AsyncClient) -> None:
         # P2-11：非法 UUID 路径参数 → 422（不再 500）
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         for method in ("put", "patch", "delete"):
             if method == "put":
                 resp = await client.put(
@@ -780,7 +788,7 @@ class TestReviewRegressions:
         self, client: httpx.AsyncClient
     ) -> None:
         # P2-12：已被作答引用的题目不可删除 → 409
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         q = (await _create(client, teacher, code="Q-ATT", qtype="fill_blank")).json()
         session_gen = app.dependency_overrides[get_session]()
         session = await anext(session_gen)
@@ -812,7 +820,7 @@ class TestMr5ReviewRegressions:
         self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # 复审第 1 项：预查询通过后 flush() 触发唯一键冲突 → 409（不再 500）
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         await _create(client, teacher, code="Q-FLUSH")
 
         async def _blind(*_args: object, **_kwargs: object) -> None:
@@ -828,7 +836,7 @@ class TestMr5ReviewRegressions:
 
     async def test_csv_code_40_chars_ok(self, client: httpx.AsyncClient) -> None:
         # 复审第 2 项验收 1：40 字符编码可导入
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         code40 = "Q" + "x" * 39
         csv_text = (
             "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
@@ -846,7 +854,7 @@ class TestMr5ReviewRegressions:
 
     async def test_csv_code_41_chars_is_row_error(self, client: httpx.AsyncClient) -> None:
         # 复审第 2 项验收 2：41 字符编码 → 行级错误，不写入
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         code41 = "Q" + "x" * 40
         csv_text = (
             "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
@@ -866,7 +874,7 @@ class TestMr5ReviewRegressions:
 
     async def test_csv_mixed_rows_with_long_code(self, client: httpx.AsyncClient) -> None:
         # 复审第 2 项验收 3：合法行 → 超长行 → 合法行，两条合法行成功且行号准确
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         code41 = "Q" + "y" * 40
         csv_text = (
             "question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty\r\n"
@@ -893,7 +901,7 @@ class TestMr5ReviewRegressions:
 
     async def test_rest_api_rejects_code_over_40(self, client: httpx.AsyncClient) -> None:
         # 复审第 2 项验收 4：普通创建接口与 CSV 对编码长度约束一致（422）
-        teacher = await _teacher(client)
+        teacher = await _admin(client)
         code41 = "Q" + "z" * 40
         resp = await _create(client, teacher, code=code41)
         assert resp.status_code == 422, resp.text

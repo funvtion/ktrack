@@ -27,6 +27,7 @@ from ..db.models import (
     Attempt,
     Course,
     KnowledgePoint,
+    PublicationItem,
     Question,
     QuestionStatus,
     QuestionType,
@@ -34,7 +35,11 @@ from ..db.models import (
     TestQuestion,
 )
 from . import permissions as permissions_service
+from .audit import write_audit
 from .knowledge_graph import descendant_ids
+from .question_content import CONTENT_FIELDS
+from .question_content import changed_fields as compute_changed_fields
+from .question_versions import append_version
 
 _PUBLISHED = QuestionStatus.PUBLISHED.value
 
@@ -222,6 +227,48 @@ async def _insert_question(
     return q
 
 
+async def create_question_with_version(
+    session: AsyncSession,
+    *,
+    course_id: UUID,
+    knowledge_point_id: UUID,
+    code: str,
+    question_type: str,
+    stem: str,
+    options: dict | None,
+    correct_answer: dict,
+    difficulty: int,
+    created_by: UUID,
+    status_: str = QuestionStatus.DRAFT.value,
+    source_request_id: UUID | None = None,
+) -> tuple[Question, int]:
+    """建题 + 写第 1 版（管理员直接维护与申请批准共用）；只 flush，由调用方提交。
+
+    公共入口避免两处写入逻辑漂移：任何正式建题都必须同时落版本行（契约 3.8）。
+    """
+    question = await _insert_question(
+        session,
+        course_id=course_id,
+        knowledge_point_id=knowledge_point_id,
+        code=code,
+        question_type=question_type,
+        stem=stem,
+        options=options,
+        correct_answer=correct_answer,
+        difficulty=difficulty,
+        created_by=created_by,
+        status_=status_,
+    )
+    version = await append_version(
+        session,
+        question=question,
+        changed_fields=list(CONTENT_FIELDS),
+        created_by=created_by,
+        source_request_id=source_request_id,
+    )
+    return question, version.version_no
+
+
 # ---------------------------------------------------------------- 题目 CRUD
 
 
@@ -253,7 +300,7 @@ async def create_question(
     # flush() 就可能在并发下触发唯一键冲突，必须与 commit 同处一个异常范围
     await _lock_course_for_write(session, course_id=course_id)
     try:
-        q = await _insert_question(
+        q, _version_no = await create_question_with_version(
             session,
             course_id=course_id,
             knowledge_point_id=knowledge_point_id,
@@ -264,8 +311,8 @@ async def create_question(
             correct_answer=correct_answer,
             difficulty=difficulty,
             created_by=created_by,
-            status_=QuestionStatus.DRAFT.value,
         )
+        write_audit(session, actor_id=created_by, action="question.create", object_id=str(q.id))
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -291,6 +338,7 @@ async def update_question(
     options: dict | None,
     correct_answer: dict,
     difficulty: int,
+    actor_id: UUID | None = None,
 ) -> dict:
     await _lock_course_for_write(
         session, course_id=await _question_course_id(session, question_id=question_id)
@@ -299,6 +347,7 @@ async def update_question(
     await _ensure_kp_in_course(session, q.course_id, knowledge_point_id)
     validate_answer(question_type, options, correct_answer)
     await _ensure_code_available(session, course_id=q.course_id, code=code, exclude_id=q.id)
+    before = {name: getattr(q, name) for name in CONTENT_FIELDS}
     q.knowledge_point_id = knowledge_point_id
     q.code = code
     q.question_type = question_type
@@ -306,6 +355,15 @@ async def update_question(
     q.options = options
     q.correct_answer = correct_answer
     q.difficulty = difficulty
+    after = {name: getattr(q, name) for name in CONTENT_FIELDS}
+    if actor_id is not None:
+        await append_version(
+            session,
+            question=q,
+            changed_fields=compute_changed_fields(before, after),
+            created_by=actor_id,
+        )
+        write_audit(session, actor_id=actor_id, action="question.update", object_id=str(q.id))
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -321,7 +379,9 @@ async def update_question(
     return _question_out(fresh)
 
 
-async def set_question_status(session: AsyncSession, *, question_id: UUID, status_: str) -> dict:
+async def set_question_status(
+    session: AsyncSession, *, question_id: UUID, status_: str, actor_id: UUID | None = None
+) -> dict:
     """题目状态转换（评审 P1-5）：
     - draft → published（发布，可被组卷抽取）
     - draft/published → retired（停用）
@@ -347,6 +407,14 @@ async def set_question_status(session: AsyncSession, *, question_id: UUID, statu
     else:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid target status"
+        )
+    if actor_id is not None:
+        write_audit(
+            session,
+            actor_id=actor_id,
+            action="question.status",
+            object_id=str(question_id),
+            details={"status": status_},
         )
     await session.commit()
     fresh = await _get_question(session, question_id)
@@ -395,7 +463,9 @@ async def list_questions(
     }
 
 
-async def delete_question(session: AsyncSession, *, question_id: UUID) -> None:
+async def delete_question(
+    session: AsyncSession, *, question_id: UUID, actor_id: UUID | None = None
+) -> None:
     """软删：is_deleted=true + status=retired；被试卷或作答引用返回 409（REQ-M3-006，评审 P2-12）。"""
     await _lock_course_for_write(
         session, course_id=await _question_course_id(session, question_id=question_id)
@@ -415,8 +485,19 @@ async def delete_question(session: AsyncSession, *, question_id: UUID) -> None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="question referenced by an attempt"
         )
+    publication_ref = await session.scalar(
+        select(PublicationItem.id).where(PublicationItem.source_question_id == question_id).limit(1)
+    )
+    if publication_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="question referenced by a publication"
+        )
     q.is_deleted = True
     q.status = QuestionStatus.RETIRED.value
+    if actor_id is not None:
+        write_audit(
+            session, actor_id=actor_id, action="question.delete", object_id=str(question_id)
+        )
     await session.commit()
 
 
@@ -657,19 +738,74 @@ _VALID_QTYPES = frozenset(
 
 # CSV 导入逐行校验分支较多；每行独立收集错误，保持单函数便于事务控制
 # pylint: disable=too-many-branches,too-many-statements
-async def import_questions_csv(
-    session: AsyncSession,
-    *,
-    content: bytes,
-    course_id: UUID,
-    created_by: UUID,
-) -> dict:
-    """逐行导入：知识点按 (course_id, code) 映射；非法行记录行级错误不中断。
+def _csv_row_payload(*, row: dict[str, str], course_id: UUID, kp_map: dict[str, UUID]) -> dict:
+    """解析并校验单行 CSV，返回可传给 ``_insert_question`` 的字段 dict；非法抛 ValueError。"""
+    qtype = _cell(row, "question_type")
+    code = _cell(row, "code")
+    stem = _cell(row, "stem")
+    kp_code = _cell(row, "knowledge_point_code")
+    raw_answer = _cell(row, "correct_answer")
+    if not qtype or not code or not stem or not raw_answer or not kp_code:
+        raise ValueError(
+            "必填列缺失（question_type/code/stem/knowledge_point_code/correct_answer）"
+        )
+    if qtype not in _VALID_QTYPES:
+        raise ValueError(
+            f"未知题型: {qtype}（仅支持 single_choice/multiple_choice/true_false/fill_blank）"
+        )
+    raw_difficulty = _cell(row, "difficulty")
+    if not raw_difficulty.isdigit() or int(raw_difficulty) not in range(1, 6):
+        raise ValueError("difficulty 必须在 1-5")
+    difficulty = int(raw_difficulty)
+    if kp_code not in kp_map:
+        raise ValueError(f"知识点编码不存在: {kp_code}")
+    if qtype in (
+        QuestionType.SINGLE_CHOICE.value,
+        QuestionType.MULTIPLE_CHOICE.value,
+    ):
+        choices = _split(_cell(row, "options"), "|") or None
+        options = {"choices": choices} if choices else None
+    else:
+        options = None
+    if qtype == QuestionType.SINGLE_CHOICE.value:
+        correct_answer: dict = {"choice": raw_answer}
+    elif qtype == QuestionType.MULTIPLE_CHOICE.value:
+        correct_answer = {"choices": _split(raw_answer, "|")}
+    elif qtype == QuestionType.TRUE_FALSE.value:
+        if raw_answer not in ("true", "false"):
+            raise ValueError("判断题 correct_answer 只能是 true/false")
+        correct_answer = {"answer": raw_answer == "true"}
+    else:
+        correct_answer = {"text": raw_answer}
+    validate_answer(qtype, options, correct_answer)
+    # 组长复审第 2 项：CSV 与普通创建接口共用同一 schema 校验，
+    # 避免导入可写入、普通接口却保存不了的数据（如超长编码）。
+    try:
+        payload = QuestionIn.model_validate(
+            {
+                "course_id": str(course_id),
+                "knowledge_point_id": str(kp_map[kp_code]),
+                "code": code,
+                "question_type": qtype,
+                "stem": stem,
+                "options": options,
+                "correct_answer": correct_answer,
+                "difficulty": difficulty,
+            }
+        )
+    except ValidationError as exc:
+        raise ValueError(_format_schema_error(exc)) from exc
+    return payload.model_dump()
 
-    每行在独立 savepoint 内写入：坏行回滚不影响前后合法行（评审 P2-8/P2-9）。
-    导入前先持课程锁，整批与课程删除/知识点删除互斥。
+
+async def parse_questions_csv(
+    session: AsyncSession, *, content: bytes, course_id: UUID
+) -> tuple[list[tuple[int, dict]], list[dict], int]:
+    """解析 + 逐行校验（与 M3 直接导入同一口径），返回 (合法行(行号, payload), 错误, 总行数)。
+
+    不写库、不加锁：教师路径用它生成 ``import_batch`` 申请（契约 3.9），
+    申请落库与批准时都会在课程锁内重做校验与唯一性检查。
     """
-    await _lock_course_for_write(session, course_id=course_id)
     try:
         text = content.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))
@@ -678,14 +814,14 @@ async def import_questions_csv(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"CSV 列必须包含: {', '.join(CSV_COLUMNS)}",
             )
-        rows = list(reader)
+        raw_rows = list(reader)
     except UnicodeDecodeError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="CSV 必须是 UTF-8 编码"
         ) from exc
 
     await _require_course(session, course_id)
-    codes = {_cell(row, "knowledge_point_code") for row in rows} - {""}
+    codes = {_cell(row, "knowledge_point_code") for row in raw_rows} - {""}
     kp_map: dict[str, UUID] = {}
     if codes:
         found = await session.execute(
@@ -693,86 +829,64 @@ async def import_questions_csv(
                 KnowledgePoint.course_id == course_id, KnowledgePoint.code.in_(codes)
             )
         )
-        kp_map = {}
         for kp_code, kp_id in found:
             kp_map[kp_code] = kp_id
-
-    created = 0
+    existing_codes = set(
+        await session.scalars(select(Question.code).where(Question.course_id == course_id))
+    )
+    seen_codes: set[str] = set()
+    payloads: list[tuple[int, dict]] = []
     errors: list[dict] = []
-    for index, row in enumerate(rows, start=2):  # 行号从 2 起（表头占 1）
+    for index, row in enumerate(raw_rows, start=2):  # 行号从 2 起（表头占 1）
         try:
-            qtype = _cell(row, "question_type")
-            code = _cell(row, "code")
-            stem = _cell(row, "stem")
-            kp_code = _cell(row, "knowledge_point_code")
-            raw_answer = _cell(row, "correct_answer")
-            if not qtype or not code or not stem or not raw_answer or not kp_code:
-                raise ValueError(
-                    "必填列缺失（question_type/code/stem/knowledge_point_code/correct_answer）"
-                )
-            if qtype not in _VALID_QTYPES:
-                raise ValueError(
-                    f"未知题型: {qtype}（仅支持 single_choice/multiple_choice/true_false/fill_blank）"
-                )
-            raw_difficulty = _cell(row, "difficulty")
-            if not raw_difficulty.isdigit() or int(raw_difficulty) not in range(1, 6):
-                raise ValueError("difficulty 必须在 1-5")
-            difficulty = int(raw_difficulty)
-            if kp_code not in kp_map:
-                raise ValueError(f"知识点编码不存在: {kp_code}")
-            if qtype in (
-                QuestionType.SINGLE_CHOICE.value,
-                QuestionType.MULTIPLE_CHOICE.value,
-            ):
-                choices = _split(_cell(row, "options"), "|") or None
-                options = {"choices": choices} if choices else None
-            else:
-                options = None
-            if qtype == QuestionType.SINGLE_CHOICE.value:
-                correct_answer: dict = {"choice": raw_answer}
-            elif qtype == QuestionType.MULTIPLE_CHOICE.value:
-                correct_answer = {"choices": _split(raw_answer, "|")}
-            elif qtype == QuestionType.TRUE_FALSE.value:
-                if raw_answer not in ("true", "false"):
-                    raise ValueError("判断题 correct_answer 只能是 true/false")
-                correct_answer = {"answer": raw_answer == "true"}
-            else:
-                correct_answer = {"text": raw_answer}
-            validate_answer(qtype, options, correct_answer)
-            # 组长复审第 2 项：CSV 与普通创建接口共用同一 schema 校验，
-            # 避免导入可写入、普通接口却保存不了的数据（如超长编码）。
-            try:
-                payload = QuestionIn.model_validate(
-                    {
-                        "course_id": str(course_id),
-                        "knowledge_point_id": str(kp_map[kp_code]),
-                        "code": code,
-                        "question_type": qtype,
-                        "stem": stem,
-                        "options": options,
-                        "correct_answer": correct_answer,
-                        "difficulty": difficulty,
-                    }
-                )
-            except ValidationError as exc:
-                raise ValueError(_format_schema_error(exc)) from exc
-            try:
-                async with session.begin_nested():
-                    await _insert_question(
-                        session,
-                        **payload.model_dump(),
-                        created_by=created_by,
-                        status_=QuestionStatus.DRAFT.value,
-                    )
-            except IntegrityError as exc:
-                # begin_nested 已回滚本行 savepoint，外层事务不受影响；
-                # 只把唯一键冲突报为编码重复，其他完整性错误如实上报（组长复审第 1 项）
-                if _is_unique_violation(exc):
-                    raise ValueError("题目编码在该课程已存在") from exc
-                raise ValueError("数据库完整性错误") from exc
-            created += 1
+            payload = _csv_row_payload(row=row, course_id=course_id, kp_map=kp_map)
+            code = str(payload["code"])
+            if code in existing_codes or code in seen_codes:
+                raise ValueError("question code taken in course")
+            seen_codes.add(code)
         except (ValueError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
             errors.append({"row": index, "error": detail})
+            continue
+        payloads.append((index, payload))
+    return payloads, errors, len(raw_rows)
+
+
+async def import_questions_csv(
+    session: AsyncSession,
+    *,
+    content: bytes,
+    course_id: UUID,
+    created_by: UUID,
+) -> dict:
+    """逐行导入（管理员）：合法行在独立 savepoint 写入并各写第 1 版，坏行不影响其他行。"""
+    await _lock_course_for_write(session, course_id=course_id)
+    payloads, errors, total = await parse_questions_csv(
+        session, content=content, course_id=course_id
+    )
+    created = 0
+    for index, payload in payloads:
+        try:
+            async with session.begin_nested():
+                await create_question_with_version(session, **payload, created_by=created_by)
+        except IntegrityError as exc:
+            if _is_unique_violation(exc):
+                errors.append({"row": index, "error": "题目编码在该课程已存在"})
+            else:
+                errors.append({"row": index, "error": "数据库完整性错误"})
+            continue
+        except HTTPException as exc:
+            errors.append({"row": index, "error": str(exc.detail)})
+            continue
+        created += 1
+    errors.sort(key=lambda item: item["row"])
+    write_audit(
+        session,
+        actor_id=created_by,
+        action="question.import",
+        object_type="question_import",
+        object_id=str(course_id),
+        details={"total": total, "created": created},
+    )
     await session.commit()
-    return {"total": len(rows), "created": created, "errors": errors}
+    return {"total": total, "created": created, "errors": errors}

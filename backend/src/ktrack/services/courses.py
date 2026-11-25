@@ -20,13 +20,16 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..db.m4_models import BKTEvent, BKTParameterVersion
 from ..db.models import (
     ClassGroup,
     ClassMember,
     ClassTeacher,
     Course,
     KnowledgePoint,
+    Publication,
     Question,
+    QuestionVersion,
     TestQuestion,
     User,
 )
@@ -252,6 +255,10 @@ async def course_references(session: AsyncSession, *, course_id: UUID) -> list[d
         ("classes", ClassGroup, ClassGroup.course_id == course_id),
         ("knowledge_points", KnowledgePoint, KnowledgePoint.course_id == course_id),
         ("questions", Question, Question.course_id == course_id),
+        ("publications", Publication, Publication.course_id == course_id),
+        ("question_versions", QuestionVersion, QuestionVersion.course_id == course_id),
+        ("bkt_parameter_versions", BKTParameterVersion, BKTParameterVersion.course_id == course_id),
+        ("bkt_events", BKTEvent, BKTEvent.course_id == course_id),
     ):
         count = await _count(session, model, criteria)
         if count:
