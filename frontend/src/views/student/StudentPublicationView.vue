@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -21,7 +21,8 @@ const rows = ref<StudentPublicationSummary[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
-const resultLoading = ref(false)
+const resultPublicationId = ref<string | null>(null)
+let listRequest: AbortController | null = null
 let resultGeneration = 0
 
 const pendingCount = computed(() => rows.value.filter((row) => row.can_submit && !row.submitted).length)
@@ -32,16 +33,29 @@ function showError(err: unknown, fallback: string): void {
 }
 
 async function load(): Promise<void> {
+  listRequest?.abort()
+  if (!session.user?.id) {
+    listRequest = null
+    loading.value = false
+    return
+  }
+  const request = new AbortController()
+  listRequest = request
   loading.value = true
   error.value = ''
   try {
-    const data = await studentPublicationApi.list(page.value, pageSize.value)
+    const data = await studentPublicationApi.list(page.value, pageSize.value, request.signal)
+    if (request !== listRequest) return
     rows.value = data.items
     total.value = data.total
   } catch (err) {
+    if (request !== listRequest) return
     error.value = err instanceof Error ? err.message : '发布试卷加载失败'
   } finally {
-    loading.value = false
+    if (request === listRequest) {
+      listRequest = null
+      loading.value = false
+    }
   }
 }
 
@@ -53,7 +67,7 @@ async function openResult(row: StudentPublicationSummary): Promise<void> {
   const userId = session.user?.id
   if (!userId) return
   const generation = ++resultGeneration
-  resultLoading.value = true
+  resultPublicationId.value = row.publication_id
   try {
     const attempt = await findAttemptByPublication(
       (pageNumber, pageSizeNumber) => officialAttemptApi.history(userId, pageNumber, pageSizeNumber),
@@ -70,16 +84,25 @@ async function openResult(row: StudentPublicationSummary): Promise<void> {
     if (generation !== resultGeneration || session.user?.id !== userId) return
     showError(err, '成绩查询失败')
   } finally {
-    if (generation === resultGeneration) resultLoading.value = false
+    if (generation === resultGeneration) resultPublicationId.value = null
   }
 }
 
 watch(() => session.user?.id, () => {
   resultGeneration += 1
-  resultLoading.value = false
-}, { flush: 'sync' })
+  resultPublicationId.value = null
+  rows.value = []
+  total.value = 0
+  page.value = 1
+  error.value = ''
+  void load()
+}, { immediate: true, flush: 'sync' })
 
-onMounted(load)
+onBeforeUnmount(() => {
+  listRequest?.abort()
+  listRequest = null
+  resultGeneration += 1
+})
 </script>
 
 <template>
@@ -106,7 +129,7 @@ onMounted(load)
           <h3 class="card__title">{{ row.title }}</h3>
           <p class="kt-muted card__meta">{{ row.question_count }} 题 · 满分 {{ row.total_score }} · 发布于 {{ row.published_at }}</p>
           <div class="card__actions">
-            <el-button v-if="row.submitted" type="primary" link @click="openResult(row)">查看成绩</el-button>
+            <el-button v-if="row.submitted" type="primary" link :loading="resultPublicationId === row.publication_id" @click="openResult(row)">查看成绩</el-button>
             <el-button v-else-if="row.can_submit" type="primary" @click="start(row)">开始正式作答</el-button>
             <span v-else class="kt-muted">已不在目标班级，不能提交</span>
           </div>

@@ -16,6 +16,7 @@ import { useSessionStore } from '@/stores/session'
 import AsyncState from '@/components/AsyncState.vue'
 import EChart from '@/components/EChart.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import QuestionCsvImportDialog from '@/components/QuestionCsvImportDialog.vue'
 import QuestionTypeTag from '@/components/QuestionTypeTag.vue'
 
 const route = useRoute()
@@ -56,8 +57,6 @@ const knowledgeOptions = computed(() => {
 })
 
 const importVisible = ref(false)
-const importReport = ref<{ total: number; created: number; errors: { row: number; error: string }[] } | null>(null)
-const importing = ref(false)
 
 const statOption = computed<EChartsOption>(() => {
   const byDifficulty = stats.value?.by_difficulty ?? {}
@@ -192,55 +191,6 @@ function resetFilters(): void {
   void load()
 }
 
-const selectedFile = ref<File | null>(null)
-
-async function submitImport(): Promise<void> {
-  if (!selectedFile.value) {
-    ElMessage.warning('请先选择 CSV 文件')
-    return
-  }
-  if (!filters.course_id) {
-    ElMessage.warning('请先选择课程')
-    return
-  }
-  importing.value = true
-  try {
-    const report = await questionApi.importFile(selectedFile.value, filters.course_id)
-    importReport.value = report
-    ElMessage.success(`导入完成：成功 ${report.created} / ${report.total} 行`)
-    await load()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '导入失败')
-  } finally {
-    importing.value = false
-  }
-}
-
-function downloadTemplate(): void {
-  // 列名与后端 CSV_COLUMNS 一致（C-02）
-  const content = [
-    'question_type,code,stem,knowledge_point_code,options,correct_answer,difficulty',
-    'single_choice,Q-NEW-1,方程 x + 1 = 3 的解是？,LINEAR,A. x = 1|B. x = 2|C. x = 3,B. x = 2,1',
-    'multiple_choice,Q-NEW-2,下列属于一元二次方程的有？,QUAD,A. x²=1|B. 2x=1|C. x²+x=0,A. x²=1|C. x²+x=0,4',
-    'true_false,Q-NEW-3,函数是一一对应的关系。,FUNC,,false,2',
-    'fill_blank,Q-NEW-4,合并同类项 2a + 3a = ______。,ALG,,5a,2',
-  ].join('\n')
-  const blob = new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = 'ktrack-questions-template.csv'
-  anchor.click()
-  URL.revokeObjectURL(url)
-}
-
-function onFileChange(event: Event): void {
-  const input = event.target as HTMLInputElement
-  selectedFile.value = input.files?.[0] ?? null
-  importReport.value = null
-  if (selectedFile.value) ElMessage.success(`已选择 ${selectedFile.value.name}`)
-}
-
 watch(
   () => [filters.course_id],
   async () => {
@@ -275,11 +225,8 @@ onMounted(async () => {
   <div class="kt-page">
     <PageHeader title="题库管理" subtitle="四种客观题：单选、多选、判断、填空。题干与答案一致性由服务端校验，前端只做体验优化。">
       <template #actions>
-        <el-button v-if="isAdmin" @click="importVisible = true">
-          <el-icon><Upload /></el-icon>批量导入
-        </el-button>
-        <el-button v-else @click="router.push('/teach/question-requests')">
-          <el-icon><Upload /></el-icon>CSV 导入申请
+        <el-button :disabled="!filters.course_id" @click="importVisible = true">
+          <el-icon><Upload /></el-icon>{{ isAdmin ? '批量导入' : 'CSV 导入申请' }}
         </el-button>
         <el-button type="primary" @click="goCreate">
           <el-icon><Plus /></el-icon>{{ isAdmin ? '新建题目' : '提交题目申请' }}
@@ -294,7 +241,7 @@ onMounted(async () => {
       show-icon
       title="教师正式题库写操作必须走申请 + 管理员审核（BR-03～05）"
     >
-      教师调用旧 POST/PUT/PATCH/DELETE /questions 与题库 CSV 导入会被后端 403；请使用“题目申请”提交新增/修改/删除/发布停用/导入批次，管理员批准后写正式题与版本。
+      教师可在“题目申请”提交新增、修改、删除和状态变更，也可上传 CSV 生成待审核的批量导入申请。管理员批准后写入正式题目与版本。
       管理员仍可在本页直接维护，所有正式内容变更写版本与审计。
     </el-alert>
 
@@ -404,42 +351,7 @@ onMounted(async () => {
       </aside>
     </div>
 
-    <el-dialog v-model="importVisible" title="批量导入题目" width="640px">
-      <el-alert type="info" :closable="false" show-icon class="import-alert" title="CSV 列：question_type, code, stem, knowledge_point_code, options, correct_answer, difficulty">
-        <div class="import-help">
-          <p>options 用 <span class="kt-mono">|</span> 分隔，写作 <span class="kt-mono">A. 选项内容|B. 选项内容</span>；</p>
-          <p>单选题 correct_answer 填完整选项文本；多选题用 <span class="kt-mono">|</span> 分隔；判断题填 <span class="kt-mono">true/false</span>；填空题填参考答案。</p>
-          <p>上传格式为 multipart（file + course_id），对应后端当前接口。</p>
-        </div>
-      </el-alert>
-
-      <div class="import-actions">
-        <el-button size="small" @click="downloadTemplate">下载 CSV 模板</el-button>
-        <label class="import-file">
-          <input type="file" accept=".csv,text/csv" @change="onFileChange" />
-          <el-button size="small" text type="primary">选择 CSV 文件</el-button>
-        </label>
-        <span class="kt-muted import-file-name">{{ selectedFile?.name ?? '未选择文件' }}</span>
-      </div>
-
-      <div v-if="importReport" class="import-report">
-        <el-alert
-          :type="importReport.errors.length ? 'warning' : 'success'"
-          :closable="false"
-          show-icon
-          :title="`共 ${importReport.total} 行：成功 ${importReport.created} 行，失败 ${importReport.errors.length} 行`"
-        />
-        <el-table v-if="importReport.errors.length" :data="importReport.errors" size="small" max-height="180">
-          <el-table-column prop="row" label="行号" width="80" />
-          <el-table-column prop="error" label="错误原因" />
-        </el-table>
-      </div>
-
-      <template #footer>
-        <el-button @click="importVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="importing" @click="submitImport">开始导入</el-button>
-      </template>
-    </el-dialog>
+    <QuestionCsvImportDialog v-model="importVisible" :course-id="filters.course_id" :request-only="!isAdmin" @completed="isAdmin && load()" />
   </div>
 </template>
 
@@ -503,40 +415,7 @@ onMounted(async () => {
   margin-top: 14px;
 }
 
-.import-alert {
-  margin-bottom: 14px;
-}
-
 .approval-alert {
   margin-bottom: 14px;
-}
-
-.import-help p {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.import-actions {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 10px;
-}
-
-.import-file input {
-  display: none;
-}
-
-.import-text :deep(textarea) {
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 12px;
-}
-
-.import-report {
-  margin-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 </style>

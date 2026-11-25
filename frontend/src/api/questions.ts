@@ -73,6 +73,8 @@ export interface ImportReport {
   total: number
   created: number
   errors: { row: number; error: string }[]
+  request_id?: string | null
+  status?: string | null
 }
 
 /* ------------------------------ UI → 后端 ------------------------------ */

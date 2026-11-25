@@ -13,6 +13,7 @@ import {
 import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import QuestionCsvImportDialog from '@/components/QuestionCsvImportDialog.vue'
 
 const REQUEST_TYPE_LABEL: Record<string, string> = {
   create: '新增题目',
@@ -44,6 +45,7 @@ const detailLoading = ref(false)
 const detail = ref<Record<string, unknown> | null>(null)
 
 const createVisible = ref(false)
+const importVisible = ref(false)
 const submitting = ref(false)
 const form = reactive({
   request_type: 'create' as 'create' | 'update' | 'delete' | 'set_status' | 'import_batch',
@@ -293,6 +295,7 @@ onMounted(async () => {
   <div class="kt-page">
     <PageHeader title="题目申请" subtitle="教师对正式题库的新增、修改、删除、发布/停用均需提交申请，由管理员审核；管理员仍可直接维护正式题库。">
       <template #actions>
+        <el-button :disabled="!courseId" @click="importVisible = true">CSV 导入申请</el-button>
         <el-button type="primary" @click="openCreate">提交申请</el-button>
       </template>
     </PageHeader>
@@ -355,6 +358,8 @@ onMounted(async () => {
       </div>
     </el-drawer>
 
+    <QuestionCsvImportDialog v-model="importVisible" :course-id="courseId" request-only @completed="load" />
+
     <el-dialog v-model="createVisible" title="提交题目申请" width="720px" destroy-on-close>
       <el-form label-width="110px">
         <el-form-item label="课程">
@@ -364,7 +369,7 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item label="申请类型">
           <el-select v-model="form.request_type" class="full">
-            <el-option v-for="(label, value) in REQUEST_TYPE_LABEL" :key="value" :label="label" :value="value" />
+            <el-option v-for="(label, value) in REQUEST_TYPE_LABEL" :key="value" :label="value === 'import_batch' ? '批量导入 JSON' : label" :value="value" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="form.request_type !== 'create' && form.request_type !== 'import_batch'" label="目标题目">
@@ -416,7 +421,7 @@ onMounted(async () => {
         </template>
         <el-form-item v-if="form.request_type === 'import_batch'" label="导入行 JSON">
           <el-input v-model="form.rowsText" type="textarea" :rows="8" placeholder='[{"code":"Q-1","question_type":"single_choice",...}]' />
-          <p class="hint kt-muted">CSV 文件校验与申请入口以 A 的 3.9 节为准；当前支持粘贴已校验的 rows JSON，避免前端重复实现服务端校验。</p>
+          <p class="hint kt-muted">此处粘贴题目行 JSON。上传文件请使用页面顶部的「CSV 导入申请」。</p>
         </el-form-item>
       </el-form>
       <template #footer>

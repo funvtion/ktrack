@@ -412,5 +412,3 @@ export interface RebuildResult {
 }
 
 export type M4Page<T> = Page<T>
-
-

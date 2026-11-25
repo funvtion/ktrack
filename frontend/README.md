@@ -6,25 +6,25 @@
 
 ## 1. 现在能做什么
 
-| 角色 | 页面 | 覆盖需求 | 后端状态（2026-11-22） |
+| 角色 | 页面 | 覆盖需求 | 后端状态 |
 | --- | --- | --- | --- |
 | 通用 | 登录、注册、个人资料、403、404 | `REQ-M1-001/002/007`、`REQ-X-001` | **真实** |
 | 通用 | 序列重放 `/replay`（公开页，无需登录） | `REQ-M4-005` 的联调工具，对应 `POST /analytics/replay` | **真实**（engine 重放） |
 | 学生 | 课程列表、课程详情（知识点树） | `REQ-M2-004/008` | **真实**（MR #19）；`mastery` 本轮恒为 null |
-| 学生 | 在线作答、判分结果、作答历史 | `REQ-M4-001~007` | Mock；真实作答接口未交付 |
+| 学生 | 旧版在线作答、判分结果、作答历史 | `REQ-M4-001~007` | Mock 演示，正式作答使用下方 M4 页面 |
 | 学生 | 错题本、推荐练习、我的学情 | `REQ-M4-005`、`REQ-M5-001~008`、`REQ-M6-002` | Mock；真实接口未交付 |
 | 教师 | 班级与邀请码 | `REQ-M1-005/008` | **真实** |
 | 教师 | 课程与知识点维护（树 / 前驱 / 环检测提示） | `REQ-M2-001~008` | **真实**（MR #19 课程/知识点/前驱）；M2 CSV 未交付 |
 | 教师 | 题库管理（四种题型 / 筛选 / 分页）、题目编辑器（管理员） | `REQ-M3-001~008` | 题库读取与管理员直写**真实**；教师直写旧接口 403，需走申请 |
-| 教师 | 题目申请、管理员审核、题目版本 | `REQ-M3-001~008` | **页面已提交，A 第②批已交付，待完整配对验收** |
+| 教师、管理员 | 题目申请、CSV 导入申请、审核、题目版本 | `REQ-M3-001~008` | **真实**，教师上传文件生成待审核申请 |
 | 教师 | 旧单知识点组卷、保存草稿试卷 | `REQ-M3-001~008` | 生成/存草稿**真实**；旧 `/tests` 仅历史兼容 |
-| 教师 | 多知识点组卷草稿、差异刷新、多班固定发布、已发布列表/详情 | `REQ-M3-004~008` | **页面已提交，A 第③批已交付，待完整配对验收** |
-| 学生 | 正式作答/结果/正式历史 | `REQ-M4-001~007` | **页面已提交，B 正式路由已交付，待完整配对验收** |
-| 教师/管理员 | 课程 BKT 参数、学生重放、管理员重建 | `REQ-M4-008/009` | **页面已提交，B 正式路由已交付，待完整配对验收** |
+| 教师 | 多知识点组卷草稿、差异刷新、多班固定发布、已发布列表/详情 | `REQ-M3-004~008` | **真实** |
+| 学生 | 正式作答/结果/正式历史 | `REQ-M4-001~007` | **真实**，切换账号后重新获取试卷列表 |
+| 教师/管理员 | 课程 BKT 参数、学生重放、管理员重建 | `REQ-M4-008/009` | **真实**，课程追踪操作按角色授权 |
 | 教师 | 班级学情（矩阵 / 排名 / 曲线 / CSV） | `REQ-M6-001/002/003/005` | Mock；真实接口未交付 |
 | 管理员 | 数据看板、用户与角色、系统参数、审计日志 | `REQ-M1-004`、`REQ-M4-008/009`、`REQ-M6-004/006/007` | 页面为 Mock；仅角色变更 API 存在，列表/参数/审计接口未交付 |
 
-> **页面存在、API 客户端存在，不等于真实后端已交付。** 关闭 Mock 后只有上表标“真实”的能力可用；其余页面会显示空态、403/404 或“未接入”，不能作为真实业务链路验收。
+> 运行本分支时，以已合入 MR #23 的后端配对。验收 M4 正式页面时，使用 `?mock=0`。
 
 未做（属于 Could 或后端未冻结）：
 
@@ -64,7 +64,7 @@ M4–M6 的作答、错题、推荐、学情、管理员看板/参数/审计等�
 - 默认值按环境区分（dev 开、build 关），所以即使 `.env.production` 被 `.gitignore` 忽略，
   镜像构建出来也不会误用演示数据——这一条是 W0 复核时补的，见第 10 节。
 
-**关闭 Mock 后的真实范围**：仅第 1 节标“真实”的能力可用；作答/判分/历史、错题/推荐/学情、班级学情、管理员看板/参数/审计会显示空态或错误，不能宣称“关闭 Mock 后所有页面直接可用”。
+关闭 Mock 后，第 1 节标为「真实」的页面连接后端。旧版练习、错题、推荐、学情和管理员看板等演示页面的范围见第 1 节。
 
 Mock 内部实现了判分、BKT 更新、错题生成、幂等键去重、组卷无解、前驱成环、CSV 导入行级报错等交互逻辑，用于界面演示；
 这些是**浏览器内存演示数据**，不代表真实后端持久化，也不能作为 PostgreSQL/整链路的验收证据。
@@ -95,12 +95,13 @@ Mock 内部实现了判分、BKT 更新、错题生成、幂等键去重、组�
 | 推荐 | `learningApi.recommend` | `GET /recommend?limit=` | Mock；真实接口未交付 |
 | 学情 | `learningApi.masteryTable/learningCurve/gradeSummary` | `GET /classes/{id}/mastery-table`、`GET /students/{id}/learning-curve`、`GET /classes/{id}/grade-summary` | Mock；真实接口未交付 |
 | 管理 | `adminApi.stats/auditLogs/params/updateParams/exportCsv/importCsv` | `GET /admin/stats`、`GET /admin/audit-logs`、`GET/PUT /admin/params`、`GET /export/{scope}.csv`、`POST /import` | Mock；真实接口未交付 |
-| 题目申请/审核 | `questionRequestApi.list/detail/create/approve/reject/withdraw/versions` | `GET/POST /question-requests`、`/question-requests/{id}`、`approve`、`reject`、`withdraw`、`GET /questions/{id}/versions` | 页面已提交，A 第②批已交付，待完整配对 |
-| 组卷草稿/发布 | `testDraftApi.*`、`publicationApi.*` | `POST /test-drafts/preview`、`/test-drafts`、`/test-drafts/{id}`、`diff`、`sync`、`POST /publications`、`GET /publications`、`GET /publications/{id}` | 页面已提交，A 第③批已交付，待完整配对 |
-| 正式作答 | `studentPublicationApi.*`、`officialAttemptApi.*` | `GET /student/publications`、`/student/publications/{id}`、`POST /attempts`、`GET /attempts/{id}`、`GET /students/{id}/attempts` | 页面已提交，B 正式路由已交付，待完整配对 |
-| 追踪 | `tracingApi.config/updateConfig/replay/rebuild` | `GET/PUT /courses/{id}/knowledge-tracing/config`、`/knowledge-tracing/replay`、`/knowledge-tracing/rebuild` | 页面已提交，B 正式路由已交付，待完整配对 |
+| 题目申请/审核 | `questionRequestApi.list/detail/create/approve/reject/withdraw/versions` | `GET/POST /question-requests`、`/question-requests/{id}`、`approve`、`reject`、`withdraw`、`GET /questions/{id}/versions` | 真实 |
+| 题库 CSV | `questionApi.importFile` | `POST /questions/import`，multipart `file`、`course_id` | 教师生成待审核申请，管理员直接导入 |
+| 组卷草稿/发布 | `testDraftApi.*`、`publicationApi.*` | `POST /test-drafts/preview`、`/test-drafts`、`/test-drafts/{id}`、`diff`、`sync`、`POST /publications`、`GET /publications`、`GET /publications/{id}` | 真实 |
+| 正式作答 | `studentPublicationApi.*`、`officialAttemptApi.*` | `GET /student/publications`、`GET /student/publications/{id}`、`POST /attempts`、`GET /attempts/{id}`、`GET /students/{id}/attempts` | 真实 |
+| 追踪 | `tracingApi.config/updateConfig/replay/rebuild` | `GET/PUT /courses/{id}/knowledge-tracing/config`、`/knowledge-tracing/replay`、`/knowledge-tracing/rebuild` | 真实 |
 
-> **接口客户端存在不等于后端已交付**：上表“真实”是本轮可关闭 Mock 验证的范围；M4 页面已提交，A 第②/③批与 B 正式路由已交付但尚未合并为同一主干，不能把未完整配对状态写成整包可用。Mock/未接入页面仅作界面演示。旧 `/tests` 页面只保留历史兼容，新流程走 `/test-drafts` 与 `/publications`。
+正式组卷与发布使用 `/test-drafts` 和 `/publications`。旧 `/tests` 页面保留历史兼容。
 
 > 例外说明：`GET /questions/{id}` 不在需求池的逐条列表里，但"编辑题目"必须有单条读取；
 > 已按 M3 的 CRUD 语义补在契约中，合并前需决策者确认。
@@ -144,17 +145,12 @@ src/
 
 ## 7. 已知限制与待决策
 
-**真实后端范围（2026-11-22）**：本轮只有认证/班级、课程、知识点、前驱、题库基础、组卷生成与存草稿、整班重放可关闭 Mock 使用；
-作答/判分/历史、错题/推荐/学情、班级学情、管理员看板/参数/审计等真实接口尚未交付，页面保留为 Mock 演示，不得宣称“关闭 Mock 后整套系统可用”。
-组卷仍是单知识点子树 + 难度配额，多知识点分组配额、固定发布版本未实现；题目编辑直接更新原题，无独立审核草稿或不可变版本。
-
-**M4 页面（2026-11-24）**：已提交题目申请/审核、多知识点草稿与差异/多班发布、学生正式作答/结果/历史、追踪参数/重放/重建页面；A 第②/③批与 B 正式路由已交付，但尚未合并为同一主干，页面必须按固定 A/B/C 配对 SHA 做完整验收，不能把未配对状态写成整包可用。旧 `/tests` 页面只保留历史兼容，新流程不得混用旧接口。
+MR #23 的正式后端已合入 `master@0f7e8b2`。D 第 8 批用 C `f09412c` 和 B `4a7ef81` 验收，关闭 Mock 的页面流程 10 项、恢复及请求交错补测 11 项均通过。最新前端追加了教师 CSV 文件上传及切换学生后的列表重载，具体行为见 [用户手册](../docs/10-用户手册.md)。
 
 1. **单题作答**：推荐接口返回单题（`REQ-M5-003`），但作答契约以试卷为单位（`REQ-M4-001`），
    所以推荐卡片的按钮跳到该课程已发布试卷，而不是原地开练。等决策者确认单题作答契约后，
    只需在 `PracticeView` 增加一个按 `question_id` 取题的入口；该链路当前仅在 Mock 演示模式可用。
-2. **判分明细**：`GET /attempts/{id}` 只对本次会话提交的记录可用；种子里的历史作答
-   只能展示总分与正确率（历史页已按此设计）。若需要历史明细，需要后端补 `attempt_items` 查询。
+2. **旧版判分明细**：Mock 历史页的种子记录展示总分与正确率。M4 正式历史可打开发布快照成绩明细。
 3. **修改口令**：M1 只冻结了登录/刷新/登出，没有修改口令接口；个人资料页用提示代替假按钮。
 4. **热力图**：`REQ-M6-008` 是 Could，当前矩阵用颜色辅助 + 数值文本，先保证可读。
 5. **角色切换**：管理员调整角色后，被调整用户需要重新请求（刷新页面）才会看到新菜单；

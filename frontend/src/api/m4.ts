@@ -97,11 +97,11 @@ export const publicationApi = {
 }
 
 export const studentPublicationApi = {
-  list: (page = 1, pageSize = 20) =>
+  list: (page = 1, pageSize = 20, signal?: AbortSignal) =>
     get<M4Page<StudentPublicationSummary>>('/student/publications', {
       page,
       page_size: pageSize,
-    }),
+    }, signal),
   detail: (id: string) => get<StudentPublicationDetail>(`/student/publications/${id}`),
 }
 
@@ -128,4 +128,3 @@ export const tracingApi = {
   rebuild: (payload: RebuildPayload) =>
     post<RebuildResult>('/knowledge-tracing/rebuild', payload),
 }
-
