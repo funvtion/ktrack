@@ -18,14 +18,13 @@ const offset = ref(0)
 const batchSize = 3
 const ignored = ref<Set<string>>(new Set())
 
+const candidates = computed(() => pool.value.filter((item) => !ignored.value.has(item.knowledge_id)))
 const visible = computed(() => {
-  const filtered = pool.value.filter((item) => !ignored.value.has(item.knowledge_id))
+  const filtered = candidates.value
   if (!filtered.length) return []
   const start = offset.value % filtered.length
-  const end = start + batchSize
-  return end <= filtered.length
-    ? filtered.slice(start, end)
-    : [...filtered.slice(start), ...filtered.slice(0, end - filtered.length)]
+  return Array.from({ length: Math.min(batchSize, filtered.length) },
+    (_, index) => filtered[(start + index) % filtered.length])
 })
 
 const providerLabel = computed(() => {
@@ -49,12 +48,13 @@ async function load(): Promise<void> {
 }
 
 function nextBatch(): void {
-  if (!pool.value.length) return
-  offset.value = (offset.value + batchSize) % pool.value.length
+  if (!candidates.value.length) return
+  offset.value = (offset.value + batchSize) % candidates.value.length
 }
 
 function ignoreKnowledge(item: RecommendItem): void {
   ignored.value = new Set([...ignored.value, item.knowledge_id])
+  offset.value = 0
   ElMessage.info(`已忽略「${item.knowledge_name}」，本次会话不再推荐`)
 }
 

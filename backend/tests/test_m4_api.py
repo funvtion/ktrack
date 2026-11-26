@@ -439,7 +439,14 @@ async def test_m4_submit_idempotency_is_user_wide_and_survives_leaving(m4: M4Fix
     history = await m4.client.get(f"{API}/students/{STUDENT_ID}/attempts", headers=STUDENT)
     assert history.status_code == 200, history.text
     assert history.json() == {
-        "items": [{key: value for key, value in result.items() if key != "items"}],
+        "items": [
+            {
+                **{key: value for key, value in result.items() if key != "items"},
+                "max_score": "10.00",
+                "question_count": 2,
+                "correct_count": 1,
+            }
+        ],
         "total": 1,
         "page": 1,
         "page_size": 20,
@@ -447,6 +454,80 @@ async def test_m4_submit_idempotency_is_user_wide_and_survives_leaving(m4: M4Fix
     async with m4.sessions() as session:
         assert len((await session.scalars(select(OfficialAttempt.id))).all()) == 1
         assert len((await session.scalars(select(BKTEvent.id))).all()) == 1
+
+
+@pytest.mark.parametrize("correct_count", [0, 1, 2])
+async def test_m4_history_counts_questions_not_weighted_scores(
+    m4: M4Fixture, correct_count: int
+) -> None:
+    async with m4.sessions() as session:
+        for item_id, score in zip(m4.item_ids, ("2.00", "8.00"), strict=True):
+            await session.execute(
+                update(PublicationItem)
+                .where(PublicationItem.id == item_id)
+                .values(score=Decimal(score))
+            )
+        await session.commit()
+    submitted = await m4.client.post(
+        f"{API}/attempts",
+        headers=STUDENT,
+        json={
+            "publication_id": str(m4.publication_id),
+            "idempotency_key": "history-counts",
+            "answers": [
+                {"item_id": str(item_id), "answer": {"choice": "A"}}
+                for item_id in m4.item_ids[:correct_count]
+            ],
+        },
+    )
+    assert submitted.status_code == 201, submitted.text
+    history = await m4.client.get(f"{API}/students/{STUDENT_ID}/attempts", headers=STUDENT)
+    assert history.status_code == 200, history.text
+    row = history.json()["items"][0]
+    assert row["title"] == "期中卷"
+    assert row["question_count"] == 2  # 漏答仍计入分母。
+    assert row["correct_count"] == correct_count
+    assert row["max_score"] == "10.00"
+    assert row["total_score"] == ("0.00", "2.00", "10.00")[correct_count]
+    assert '"correct_answer"' not in history.text and '"answer"' not in history.text
+    result = await m4.client.get(
+        f"{API}/attempts/{submitted.json()['attempt_id']}", headers=STUDENT
+    )
+    assert result.json() == submitted.json()  # 历史统计不改变正式结果契约。
+
+
+async def test_m4_history_statistics_follow_pagination(m4: M4Fixture) -> None:
+    expected = {}
+    for index, publication_id in enumerate((m4.publication_id, m4.other_publication_id)):
+        response = await m4.client.post(
+            f"{API}/attempts",
+            headers=STUDENT,
+            json={
+                "publication_id": str(publication_id),
+                "idempotency_key": f"history-page-{index}",
+                "answers": [],
+            },
+        )
+        assert response.status_code == 201, response.text
+        expected[response.json()["attempt_id"]] = str(publication_id)
+    seen = set()
+    for page in (1, 2, 3):
+        response = await m4.client.get(
+            f"{API}/students/{STUDENT_ID}/attempts",
+            headers=STUDENT,
+            params={"page": page, "page_size": 1},
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["total"] == 2 and data["page_size"] == 1 and data["page"] == page
+        assert len(data["items"]) == (1 if page < 3 else 0)
+        for row in data["items"]:
+            assert row["attempt_id"] not in seen
+            seen.add(row["attempt_id"])
+            assert row["publication_id"] == expected[row["attempt_id"]]
+            assert (row["question_count"], row["correct_count"]) == (2, 0)
+            assert (row["total_score"], row["max_score"]) == ("0.00", "10.00")
+    assert seen == set(expected)
 
 
 async def test_m4_blank_submission_retries_without_observations(m4: M4Fixture) -> None:

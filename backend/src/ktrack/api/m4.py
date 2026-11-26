@@ -171,8 +171,14 @@ class OfficialAttemptResult(OfficialAttemptSummary):
     items: list[OfficialAttemptItem]
 
 
+class OfficialAttemptHistoryItem(OfficialAttemptSummary):
+    max_score: Money
+    question_count: int
+    correct_count: int
+
+
 class OfficialAttemptHistory(BaseModel):
-    items: list[OfficialAttemptSummary]
+    items: list[OfficialAttemptHistoryItem]
     total: int
     page: int
     page_size: int

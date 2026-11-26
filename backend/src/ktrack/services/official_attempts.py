@@ -291,11 +291,27 @@ async def history(
         )
         if related is None:
             raise forbidden()
-    rows = await session.execute(
-        query.order_by(OfficialAttempt.submitted_at.desc(), OfficialAttempt.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
+    rows = (
+        await session.execute(
+            query.order_by(OfficialAttempt.submitted_at.desc(), OfficialAttempt.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    item_counts: dict[UUID, tuple[int, int]] = {}
+    if rows:
+        counts = await session.execute(
+            select(
+                OfficialAttemptItem.attempt_id,
+                count(OfficialAttemptItem.id),
+                count(OfficialAttemptItem.id).filter(OfficialAttemptItem.status == "correct"),
+            )
+            .where(OfficialAttemptItem.attempt_id.in_([attempt.id for attempt, _ in rows]))
+            .group_by(OfficialAttemptItem.attempt_id)
+        )
+        item_counts = {
+            attempt_id: (questions, correct) for attempt_id, questions, correct in counts
+        }
     return {
         "items": [
             {
@@ -304,6 +320,9 @@ async def history(
                 "course_id": publication.course_id,
                 "title": publication.title,
                 "total_score": attempt.total_score,
+                "max_score": publication.total_score,
+                "question_count": item_counts.get(attempt.id, (0, 0))[0],
+                "correct_count": item_counts.get(attempt.id, (0, 0))[1],
                 "submitted_at": _utc(attempt.submitted_at),
             }
             for attempt, publication in rows

@@ -14,7 +14,8 @@ import {
 import { useSessionStore } from '@/stores/session'
 import { isMockMode } from '@/api/http'
 import type { WrongExplanation } from '@/api/learning'
-import { causeLabel, causeOptions, formatDateTime, percent } from '@/utils/format'
+import { causeOptions, formatDateTime, percent } from '@/utils/format'
+import { causePieData } from '@/utils/learning'
 import AsyncState from '@/components/AsyncState.vue'
 import CauseTag from '@/components/CauseTag.vue'
 import EChart from '@/components/EChart.vue'
@@ -52,9 +53,7 @@ const explanationError = ref('')
 let explanationRequest = 0
 
 const causePieOption = computed<EChartsOption>(() => {
-  const data = (stats.value?.by_cause ?? [])
-    .filter((item) => item.count > 0)
-    .map((item) => ({ name: causeLabel[item.cause], value: item.count }))
+  const data = causePieData(stats.value)
   return {
     title: { text: '错因分布', left: 0, textStyle: { fontSize: 13, fontWeight: 600, color: '#56637a' } },
     tooltip: { trigger: 'item', formatter: '{b}：{c} 道（{d}%）' },
@@ -339,7 +338,7 @@ onMounted(async () => {
 
       <aside class="wrong-side">
         <div class="kt-card kt-card--pad">
-          <EChart :option="causePieOption" :empty="!(stats?.by_cause ?? []).some((item) => item.count)" empty-text="还没有错题数据" height="230px" />
+          <EChart :option="causePieOption" :empty="!stats?.total" empty-text="还没有错题数据" height="230px" />
         </div>
         <div class="kt-card kt-card--pad">
           <EChart :option="knowledgeBarOption" :empty="!(stats?.by_knowledge.length)" empty-text="还没有错题数据" height="230px" />

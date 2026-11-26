@@ -424,8 +424,8 @@ export interface AttemptHistoryItem {
   id: string
   test_id: string
   test_title: string
-  score: number
-  total_score: number
+  score: number | string
+  total_score: number | string
   accuracy: number
   submitted_at: string
 }
