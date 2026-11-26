@@ -12,7 +12,10 @@ import {
   type WrongQuestion,
 } from '@/api'
 import { useSessionStore } from '@/stores/session'
-import { causeLabel, causeOptions, formatDateTime, percent } from '@/utils/format'
+import { isMockMode } from '@/api/http'
+import type { WrongExplanation } from '@/api/learning'
+import { causeOptions, formatDateTime, percent } from '@/utils/format'
+import { causePieData } from '@/utils/learning'
 import AsyncState from '@/components/AsyncState.vue'
 import CauseTag from '@/components/CauseTag.vue'
 import EChart from '@/components/EChart.vue'
@@ -43,11 +46,14 @@ const retryVisible = ref(false)
 const retryTarget = ref<WrongQuestion | null>(null)
 const retryAnswer = ref<string[]>([])
 const retrying = ref(false)
+const pendingRetries = new Map<string, Map<string, string>>()
+const explanationVisible = ref(false)
+const explanation = ref<WrongExplanation | null>(null)
+const explanationError = ref('')
+let explanationRequest = 0
 
 const causePieOption = computed<EChartsOption>(() => {
-  const data = (stats.value?.by_cause ?? [])
-    .filter((item) => item.count > 0)
-    .map((item) => ({ name: causeLabel[item.cause], value: item.count }))
+  const data = causePieData(stats.value)
   return {
     title: { text: '错因分布', left: 0, textStyle: { fontSize: 13, fontWeight: 600, color: '#56637a' } },
     tooltip: { trigger: 'item', formatter: '{b}：{c} 道（{d}%）' },
@@ -167,14 +173,27 @@ function onCheckChange(value: unknown): void {
 }
 
 async function submitRetry(): Promise<void> {
-  if (!retryTarget.value) return
+  if (!retryTarget.value || retrying.value) return
+  const wrongId = retryTarget.value.id
+  const retryScope = JSON.stringify([session.user?.id, wrongId])
   if (!retryAnswer.value.length) {
     ElMessage.warning('请先作答再提交')
     return
   }
   retrying.value = true
   try {
-    const result = await learningApi.retry(retryTarget.value.id, retryAnswer.value)
+    const parts = [...retryAnswer.value]
+    const signature = JSON.stringify([...parts].sort())
+    const keys = pendingRetries.get(retryScope) ?? new Map<string, string>()
+    let key = keys.get(signature)
+    if (!key) {
+      key = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+      keys.set(signature, key)
+      pendingRetries.set(retryScope, keys)
+    }
+    const result = await learningApi.retry(wrongId, parts, key)
+    keys.delete(signature)
+    if (!keys.size) pendingRetries.delete(retryScope)
     if (result.is_correct) {
       ElMessage.success(`订正正确，掌握度 ${percent(result.mastery_change.before)} → ${percent(result.mastery_change.after)}`)
     } else {
@@ -187,6 +206,21 @@ async function submitRetry(): Promise<void> {
     ElMessage.error(err instanceof Error ? err.message : '订正失败')
   } finally {
     retrying.value = false
+  }
+}
+
+async function showExplanation(id: string): Promise<void> {
+  const request = ++explanationRequest
+  explanation.value = null
+  explanationError.value = ''
+  explanationVisible.value = true
+  try {
+    const result = await learningApi.explanation(id)
+    if (request === explanationRequest) explanation.value = result
+  } catch (err) {
+    if (request === explanationRequest) {
+      explanationError.value = err instanceof Error ? err.message : '解析加载失败'
+    }
   }
 }
 
@@ -284,7 +318,8 @@ onMounted(async () => {
                 >
                   <el-option v-for="item in causeOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
-                <el-button size="small" type="primary" plain @click="openRetry(row)">订正</el-button>
+                <el-button v-if="!isMockMode" size="small" @click="showExplanation(row.id)">查看解析</el-button>
+                <el-button v-if="row.status === 'open'" size="small" type="primary" plain @click="openRetry(row)">订正</el-button>
               </div>
             </article>
           </div>
@@ -303,7 +338,7 @@ onMounted(async () => {
 
       <aside class="wrong-side">
         <div class="kt-card kt-card--pad">
-          <EChart :option="causePieOption" :empty="!(stats?.by_cause ?? []).some((item) => item.count)" empty-text="还没有错题数据" height="230px" />
+          <EChart :option="causePieOption" :empty="!stats?.total" empty-text="还没有错题数据" height="230px" />
         </div>
         <div class="kt-card kt-card--pad">
           <EChart :option="knowledgeBarOption" :empty="!(stats?.by_knowledge.length)" empty-text="还没有错题数据" height="230px" />
@@ -311,7 +346,16 @@ onMounted(async () => {
       </aside>
     </div>
 
-    <el-dialog v-model="retryVisible" title="错题订正" width="560px" destroy-on-close>
+    <el-dialog v-model="explanationVisible" title="错题解析" width="min(560px, 95vw)">
+      <AsyncState :loading="!explanation && !explanationError" :error="explanationError">
+        <template v-if="explanation">
+          <p v-if="explanation.reference_explanation">{{ explanation.reference_explanation }}</p>
+          <p>{{ explanation.text }}</p>
+          <p class="kt-muted">{{ explanation.provider === 'cassette' ? '离线回放' : '离线模板' }}</p>
+        </template>
+      </AsyncState>
+    </el-dialog>
+    <el-dialog v-model="retryVisible" title="错题订正" width="min(560px, 95vw)" :close-on-click-modal="!retrying" :close-on-press-escape="!retrying" :show-close="!retrying" destroy-on-close>
       <template v-if="retryTarget">
         <div class="retry-head">
           <QuestionTypeTag :type="retryTarget.question.question_type" />
@@ -361,7 +405,7 @@ onMounted(async () => {
       </template>
 
       <template #footer>
-        <el-button @click="retryVisible = false">取消</el-button>
+        <el-button :disabled="retrying" @click="retryVisible = false">取消</el-button>
         <el-button type="primary" :loading="retrying" @click="submitRetry">提交订正</el-button>
       </template>
     </el-dialog>

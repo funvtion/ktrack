@@ -17,7 +17,7 @@ export type PaperStatus = 'draft' | 'published' | 'retired'
 export type WrongStatus = 'open' | 'corrected'
 
 /** 与 backend/src/ktrack/services/llm.py 的 CAUSE_LABELS 一一对应 */
-export type CauseCode = 'unmastered' | 'prerequisite_gap' | 'slip' | 'lucky_guess' | 'trap'
+export type CauseCode = 'unmastered' | 'prerequisite_gap' | 'slip' | 'lucky_guess' | 'trap' | 'calculation' | 'reading'
 
 export type MasteryLevel = '熟练' | '基本掌握' | '不稳定' | '未掌握'
 
@@ -424,8 +424,8 @@ export interface AttemptHistoryItem {
   id: string
   test_id: string
   test_title: string
-  score: number
-  total_score: number
+  score: number | string
+  total_score: number | string
   accuracy: number
   submitted_at: string
 }
@@ -483,13 +483,13 @@ export interface ReplayResult {
 
 export interface WrongQuestion {
   id: string
-  question: Question
+  question: Omit<Question, 'correct_answer'>
   knowledge_id: string
   knowledge_name: string
   cause: CauseCode | null
   status: WrongStatus
   wrong_at: string
-  mastery: number
+  mastery: number | null
   retry_count: number
 }
 
@@ -506,7 +506,7 @@ export interface ErrorStats {
 }
 
 export interface RecommendItem {
-  question: Question
+  question: Omit<Question, 'correct_answer'>
   knowledge_id: string
   knowledge_name: string
   mastery: number
@@ -539,8 +539,8 @@ export interface RankingRow {
 export interface GradeSummary {
   class_id: string
   class_name: string
-  average_score: number
-  pass_rate: number
+  average_score: number | null
+  pass_rate: number | null
   student_count: number
   ranking: RankingRow[]
 }

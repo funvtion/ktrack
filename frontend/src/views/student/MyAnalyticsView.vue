@@ -9,7 +9,8 @@ import {
   type LearningCurve,
 } from '@/api'
 import { useSessionStore } from '@/stores/session'
-import { causeLabel, classifyMastery, levelColor, masteryColor, percent } from '@/utils/format'
+import { classifyMastery, levelColor, masteryColor, percent } from '@/utils/format'
+import { causePieData } from '@/utils/learning'
 import AsyncState from '@/components/AsyncState.vue'
 import EChart from '@/components/EChart.vue'
 import MasteryTag from '@/components/MasteryTag.vue'
@@ -72,7 +73,7 @@ const curveOption = computed<EChartsOption>(() => {
       type: 'line' as const,
       smooth: true,
       symbolSize: 4,
-      data: row.points.map((point) => point.mastery),
+      data: overall.map(({ date }) => row.points.find((point) => point.date === date)?.mastery ?? null),
       lineStyle: { width: 1.8, color: colors[(index + 1) % colors.length] },
       itemStyle: { color: colors[(index + 1) % colors.length] },
     })),
@@ -156,9 +157,7 @@ const masteryBarOption = computed<EChartsOption>(() => {
 })
 
 const causePieOption = computed<EChartsOption>(() => {
-  const data = (stats.value?.by_cause ?? [])
-    .filter((item) => item.count > 0)
-    .map((item) => ({ name: causeLabel[item.cause], value: item.count }))
+  const data = causePieData(stats.value)
   return {
     title: { text: '错题错因构成', left: 0, textStyle: { fontSize: 13, fontWeight: 600, color: '#56637a' } },
     tooltip: { trigger: 'item', formatter: '{b}：{c} 道（{d}%）' },
@@ -231,7 +230,7 @@ onMounted(load)
           <EChart :option="masteryBarOption" :empty="!knowledgeRows.length" empty-text="还没有掌握度快照" height="320px" />
         </section>
         <section class="kt-card kt-card--pad">
-          <EChart :option="causePieOption" :empty="!(stats?.by_cause ?? []).some((item) => item.count)" empty-text="还没有错题" height="320px" />
+          <EChart :option="causePieOption" :empty="!stats?.total" empty-text="还没有错题" height="320px" />
         </section>
       </div>
 

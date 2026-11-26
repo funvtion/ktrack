@@ -457,6 +457,13 @@ async def update_draft(
         draft.quota_spec = quota_spec
     await _replace_items(session, draft=draft, items=prepared)
     draft.revision += 1
+    write_audit(
+        session,
+        actor_id=actor_id,
+        action="test_draft.update",
+        object_type="test_draft",
+        object_id=str(draft.id),
+    )
     await session.commit()
     await session.refresh(draft)
     items_now = await load_draft_items(session, draft_id=draft.id)
@@ -478,6 +485,13 @@ async def delete_draft_item(
         _fail(404, "draft_item_not_found", "draft item not found")
     await session.delete(item)
     draft.revision += 1
+    write_audit(
+        session,
+        actor_id=actor_id,
+        action="test_draft_item.delete",
+        object_type="test_draft_item",
+        object_id=str(item_id),
+    )
     await session.commit()
     await session.refresh(draft)
     items_now = await load_draft_items(session, draft_id=draft.id)
@@ -491,6 +505,13 @@ async def delete_draft(
         session, draft_id=draft_id, actor_id=actor_id, actor_roles=actor_roles
     )
     await session.delete(fresh)
+    write_audit(
+        session,
+        actor_id=actor_id,
+        action="test_draft.delete",
+        object_type="test_draft",
+        object_id=str(draft_id),
+    )
     await session.commit()
 
 

@@ -171,8 +171,14 @@ class OfficialAttemptResult(OfficialAttemptSummary):
     items: list[OfficialAttemptItem]
 
 
+class OfficialAttemptHistoryItem(OfficialAttemptSummary):
+    max_score: Money
+    question_count: int
+    correct_count: int
+
+
 class OfficialAttemptHistory(BaseModel):
-    items: list[OfficialAttemptSummary]
+    items: list[OfficialAttemptHistoryItem]
     total: int
     page: int
     page_size: int
@@ -219,6 +225,7 @@ class CourseConfigOut(BaseModel):
 class TracingEventOut(BaseModel):
     attempt_id: UUID
     item_id: UUID
+    retry_id: UUID | None = None
     position: int
     correct: bool
     parameter_version_id: UUID
@@ -403,7 +410,10 @@ async def update_tracing_config(
 
 
 @router.get(
-    "/knowledge-tracing/replay", responses=_READ_ERRORS, summary="按历史参数与事件顺序重放 BKT"
+    "/knowledge-tracing/replay",
+    responses=_READ_ERRORS,
+    response_model_exclude_none=True,
+    summary="按历史参数与事件顺序重放 BKT",
 )
 async def replay_tracing(
     course_id: UUID, student_id: UUID, session: Session, actor: ReadActor

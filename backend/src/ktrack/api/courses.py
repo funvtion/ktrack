@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.security import CurrentUser, require_roles
 from ..db import get_session
 from ..services import courses as courses_service
+from ..services.audit import write_management_audit
 from .errors import M2Route
 from .schemas import (
     CourseCreateIn,
@@ -99,6 +100,13 @@ async def create_course(
             name=payload.name,
             semester=payload.semester,
         )
+        write_management_audit(
+            session,
+            actor=current,
+            action="course.create",
+            object_type="course",
+            object_id=data["id"],
+        )
         await session.commit()
     except Exception:
         await session.rollback()
@@ -127,6 +135,13 @@ async def update_course(
             name=payload.name,
             semester=payload.semester,
         )
+        write_management_audit(
+            session,
+            actor=current,
+            action="course.update",
+            object_type="course",
+            object_id=course_id,
+        )
         await session.commit()
     except Exception:
         await session.rollback()
@@ -148,6 +163,13 @@ async def delete_course(
     try:
         await courses_service.delete_course(
             session, user_id=current.user_id, roles=current.roles, course_id=course_id
+        )
+        write_management_audit(
+            session,
+            actor=current,
+            action="course.delete",
+            object_type="course",
+            object_id=course_id,
         )
         await session.commit()
     except Exception:

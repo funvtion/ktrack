@@ -366,7 +366,7 @@ onMounted(load)
           <StatCard label="用户总数" :value="stats?.user_count ?? 0" unit="人" tone="primary" :hint="`学生 ${stats?.student_count ?? 0} · 教师 ${stats?.teacher_count ?? 0}`" />
           <StatCard label="课程 / 题目" :value="`${stats?.course_count ?? 0} / ${stats?.question_count ?? 0}`" tone="success" />
           <StatCard label="作答总量" :value="stats?.attempt_count ?? '暂未接入'" tone="warning" />
-          <StatCard label="全局平均掌握度" :value="stats?.avg_mastery == null ? '暂未接入' : percent(stats.avg_mastery)" tone="danger" hint="等待追踪统计接入" />
+          <StatCard label="全局平均掌握度" :value="stats?.avg_mastery == null ? '无数据' : percent(stats.avg_mastery)" tone="danger" />
         </div>
 
         <div class="kt-grid dashboard__main">

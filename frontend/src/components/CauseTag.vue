@@ -13,6 +13,8 @@ const tone: Record<CauseCode, 'danger' | 'warning' | 'info' | 'success' | 'prima
   slip: 'info',
   lucky_guess: 'success',
   trap: 'primary',
+  calculation: 'warning',
+  reading: 'info',
 }
 
 const text = computed(() => (props.cause ? causeLabel[props.cause] : '未归类'))

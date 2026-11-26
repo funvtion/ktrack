@@ -343,6 +343,9 @@ export interface OfficialAttemptHistoryItem {
   course_id: string
   title: string
   total_score: string
+  max_score: string
+  question_count: number
+  correct_count: number
   submitted_at: string
 }
 

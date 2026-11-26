@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from decimal import Decimal
@@ -11,12 +12,14 @@ import httpx
 import pytest
 from fastapi import FastAPI, Header, HTTPException
 from pytest_asyncio import fixture
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from ktrack.api.v1 import router
 from ktrack.core.security import CurrentUser, get_current_user
 from ktrack.db import Base, get_session
+from ktrack.db.learning_models import LearningArchive, OfficialWrongQuestion, WrongQuestionRetry
 from ktrack.db.m4_models import (
     BKTEvent,
     BKTParameterVersion,
@@ -25,6 +28,7 @@ from ktrack.db.m4_models import (
     OfficialMasterySnapshot,
 )
 from ktrack.db.models import (
+    AuditLog,
     ClassGroup,
     ClassMember,
     ClassTeacher,
@@ -121,12 +125,24 @@ async def _publish(
 
 @fixture
 async def m4() -> AsyncIterator[M4Fixture]:
-    engine = create_async_engine("sqlite+aiosqlite://")
+    pg_url = os.environ.get("KTRACK_LEARNING_PG_URL")
+    schema = f"learning_test_{uuid4().hex}"
+    if pg_url:
+        if not (make_url(pg_url).database or "").endswith("_test"):
+            raise RuntimeError("KTRACK_LEARNING_PG_URL must use an isolated *_test database")
+        engine = create_async_engine(
+            pg_url, connect_args={"server_settings": {"search_path": schema}}
+        )
+        async with engine.begin() as connection:
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    else:
+        engine = create_async_engine("sqlite+aiosqlite://")
 
-    @event.listens_for(engine.sync_engine, "connect")
     def _enable_foreign_keys(connection, _record) -> None:
         connection.execute("PRAGMA foreign_keys=ON")
 
+    if not pg_url:
+        event.listen(engine.sync_engine, "connect", _enable_foreign_keys)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with engine.begin() as connection:
@@ -187,12 +203,160 @@ async def m4() -> AsyncIterator[M4Fixture]:
         ) as client:
             yield M4Fixture(client, sessions, publication_id, other_id, item_ids, second_class_id)
     finally:
+        if pg_url:
+            async with engine.begin() as connection:
+                await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         await engine.dispose()
 
 
 def _assert_error(response: httpx.Response, status: int, code: str) -> None:
     assert response.status_code == status, response.text
     assert response.json()["error"]["code"] == code
+
+
+async def _learning_submission(m4: M4Fixture) -> dict:
+    response = await m4.client.post(
+        f"{API}/attempts",
+        headers=STUDENT,
+        json={
+            "publication_id": str(m4.publication_id),
+            "idempotency_key": "learning-test",
+            "answers": [
+                {"item_id": str(m4.item_ids[0]), "answer": {"choice": "B"}},
+                {"item_id": str(m4.item_ids[1]), "answer": {"choice": "A"}},
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def test_m5_official_wrong_book_retry_and_tracing(m4: M4Fixture) -> None:
+    await _learning_submission(m4)
+    wrong = await m4.client.get(f"{API}/wrong-questions", headers=STUDENT)
+    assert wrong.status_code == 200, wrong.text
+    assert wrong.json()["total"] == 1
+    item = wrong.json()["items"][0]
+    assert item["status"] == "open" and "correct_answer" not in item["question"]
+    teacher_list = await m4.client.get(
+        f"{API}/students/{STUDENT_ID}/wrong-questions",
+        headers=TEACHER,
+        params={"class_id": CLASS_ID},
+    )
+    assert teacher_list.json()["items"] == [item]
+    target = f"{API}/wrong-questions/{item['id']}"
+    assert (
+        await m4.client.put(f"{target}/cause", headers=OTHER_STUDENT, json={"cause": "calculation"})
+    ).status_code == 403
+    assert (
+        await m4.client.put(f"{target}/cause", headers=TEACHER, json={"cause": "calculation"})
+    ).json()["cause"] == "calculation"
+    stats = await m4.client.get(f"{API}/students/{STUDENT_ID}/error-stats", headers=TEACHER)
+    assert stats.json()["by_cause"] == [{"cause": "calculation", "count": 1, "ratio": 1.0}]
+    async with m4.sessions() as session:
+        await session.execute(
+            update(PublicationItem)
+            .where(PublicationItem.id == m4.item_ids[0])
+            .values(explanation="发布时的解析")
+        )
+        await session.commit()
+    explanation = await m4.client.post(f"{target}/explanation", headers=STUDENT)
+    assert explanation.status_code == 200, explanation.text
+    assert "计算" in explanation.json()["text"]
+    assert explanation.json()["reference_explanation"] == "发布时的解析"
+    assert (
+        await m4.client.post(f"{target}/explanation", headers=STUDENT)
+    ).json() == explanation.json()
+    recommendations = await m4.client.get(f"{API}/recommend", headers=STUDENT)
+    assert recommendations.status_code == 200, recommendations.text
+    assert recommendations.json()
+    assert all(row["question"]["id"] != item["question"]["id"] for row in recommendations.json())
+    assert all("correct_answer" not in row["question"] for row in recommendations.json())
+    assert (
+        await m4.client.get(f"{API}/students/{STUDENT_ID}/recommend-next", headers=OTHER_STUDENT)
+    ).status_code == 403
+
+    payload = {"answer": ["A"], "idempotency_key": "correction-1"}
+    retry = await m4.client.post(f"{target}/retry", headers=STUDENT, json=payload)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["is_correct"]
+    assert retry.json()["mastery_change"]["after"] > retry.json()["mastery_change"]["before"]
+    assert (
+        await m4.client.post(f"{target}/retry", headers=STUDENT, json=payload)
+    ).json() == retry.json()
+    _assert_error(
+        await m4.client.post(f"{target}/retry", headers=STUDENT, json={**payload, "answer": ["B"]}),
+        409,
+        "idempotency_conflict",
+    )
+    with_retry = await m4.client.get(
+        f"{API}/knowledge-tracing/replay",
+        headers=STUDENT,
+        params={"course_id": str(COURSE_ID), "student_id": str(STUDENT_ID)},
+    )
+    assert with_retry.status_code == 200, with_retry.text
+    assert (
+        sum("retry_id" in entry for row in with_retry.json()["items"] for entry in row["events"])
+        == 1
+    )
+    async with m4.sessions() as session:
+        assert await session.scalar(select(OfficialWrongQuestion.status)) == "corrected"
+        assert await session.scalar(select(func.count()).select_from(WrongQuestionRetry)) == 1
+        assert await session.scalar(select(func.count()).select_from(OfficialAttempt)) == 1
+
+
+async def test_m6_class_analytics_and_csv_archive_round_trip(m4: M4Fixture) -> None:
+    await _learning_submission(m4)
+    base = f"{API}/classes/{CLASS_ID}"
+    table = await m4.client.get(f"{base}/mastery-table", headers=TEACHER)
+    assert table.status_code == 200, table.text
+    assert any(cell["mastery"] is not None for cell in table.json()["cells"])
+    grades = await m4.client.get(f"{base}/grade-summary", headers=TEACHER)
+    assert grades.status_code == 200, grades.text
+    assert grades.json()["average_score"] == 50
+    assert grades.json()["pass_rate"] == 0
+    curve = await m4.client.get(
+        f"{API}/students/{STUDENT_ID}/learning-curve",
+        headers=TEACHER,
+        params={"class_id": CLASS_ID},
+    )
+    assert curve.status_code == 200, curve.text
+    assert curve.json()["overall"]
+    assert (await m4.client.get(f"{base}/mastery-table", headers=STUDENT)).status_code == 403
+    stats = await m4.client.get(f"{API}/admin/stats", headers=ADMIN)
+    assert stats.status_code == 200, stats.text
+    assert stats.json()["attempt_count"] == stats.json()["active_today"] == 1
+    assert 0 <= stats.json()["avg_mastery"] <= 1
+
+    exported = await m4.client.get(
+        f"{API}/export/class.csv", headers=TEACHER, params={"class_id": CLASS_ID}
+    )
+    assert exported.status_code == 200, exported.text
+    csv_payload = {"class_id": str(CLASS_ID), "csv": exported.text}
+    imported = await m4.client.post(f"{API}/import", json=csv_payload, headers=TEACHER)
+    assert imported.status_code == 200, imported.text
+    archive_id = imported.json()["id"]
+    assert imported.json()["imported"] > 0
+    repeated = await m4.client.post(f"{API}/import", json=csv_payload, headers=TEACHER)
+    assert repeated.json()["id"] == archive_id and repeated.json()["imported"] == 0
+    invalid = await m4.client.post(
+        f"{API}/import", json={**csv_payload, "csv": exported.text + "bad,row\r\n"}, headers=TEACHER
+    )
+    _assert_error(invalid, 422, "invalid_csv")
+    archives = await m4.client.get(f"{base}/learning-archives", headers=TEACHER)
+    assert [entry["id"] for entry in archives.json()] == [archive_id]
+    restored = await m4.client.get(f"{base}/learning-archives/{archive_id}.csv", headers=TEACHER)
+    assert restored.content == exported.content
+    assert (
+        await m4.client.get(f"{base}/learning-archives/{archive_id}.csv", headers=OTHER_STUDENT)
+    ).status_code == 403
+    assert (await m4.client.get(f"{base}/grade-summary", headers=TEACHER)).json() == grades.json()
+    assert (await m4.client.get(f"{base}/mastery-table", headers=TEACHER)).json() == table.json()
+    async with m4.sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(LearningArchive)) == 1
+        assert await session.scalar(select(func.count()).select_from(OfficialAttempt)) == 1
+        assert await session.scalar(select(func.count()).select_from(BKTEvent)) == 2
+        assert await session.scalar(select(AuditLog.action)) == "analytics.archive.import"
 
 
 async def test_m4_submit_idempotency_is_user_wide_and_survives_leaving(m4: M4Fixture) -> None:
@@ -275,7 +439,14 @@ async def test_m4_submit_idempotency_is_user_wide_and_survives_leaving(m4: M4Fix
     history = await m4.client.get(f"{API}/students/{STUDENT_ID}/attempts", headers=STUDENT)
     assert history.status_code == 200, history.text
     assert history.json() == {
-        "items": [{key: value for key, value in result.items() if key != "items"}],
+        "items": [
+            {
+                **{key: value for key, value in result.items() if key != "items"},
+                "max_score": "10.00",
+                "question_count": 2,
+                "correct_count": 1,
+            }
+        ],
         "total": 1,
         "page": 1,
         "page_size": 20,
@@ -283,6 +454,80 @@ async def test_m4_submit_idempotency_is_user_wide_and_survives_leaving(m4: M4Fix
     async with m4.sessions() as session:
         assert len((await session.scalars(select(OfficialAttempt.id))).all()) == 1
         assert len((await session.scalars(select(BKTEvent.id))).all()) == 1
+
+
+@pytest.mark.parametrize("correct_count", [0, 1, 2])
+async def test_m4_history_counts_questions_not_weighted_scores(
+    m4: M4Fixture, correct_count: int
+) -> None:
+    async with m4.sessions() as session:
+        for item_id, score in zip(m4.item_ids, ("2.00", "8.00"), strict=True):
+            await session.execute(
+                update(PublicationItem)
+                .where(PublicationItem.id == item_id)
+                .values(score=Decimal(score))
+            )
+        await session.commit()
+    submitted = await m4.client.post(
+        f"{API}/attempts",
+        headers=STUDENT,
+        json={
+            "publication_id": str(m4.publication_id),
+            "idempotency_key": "history-counts",
+            "answers": [
+                {"item_id": str(item_id), "answer": {"choice": "A"}}
+                for item_id in m4.item_ids[:correct_count]
+            ],
+        },
+    )
+    assert submitted.status_code == 201, submitted.text
+    history = await m4.client.get(f"{API}/students/{STUDENT_ID}/attempts", headers=STUDENT)
+    assert history.status_code == 200, history.text
+    row = history.json()["items"][0]
+    assert row["title"] == "期中卷"
+    assert row["question_count"] == 2  # 漏答仍计入分母。
+    assert row["correct_count"] == correct_count
+    assert row["max_score"] == "10.00"
+    assert row["total_score"] == ("0.00", "2.00", "10.00")[correct_count]
+    assert '"correct_answer"' not in history.text and '"answer"' not in history.text
+    result = await m4.client.get(
+        f"{API}/attempts/{submitted.json()['attempt_id']}", headers=STUDENT
+    )
+    assert result.json() == submitted.json()  # 历史统计不改变正式结果契约。
+
+
+async def test_m4_history_statistics_follow_pagination(m4: M4Fixture) -> None:
+    expected = {}
+    for index, publication_id in enumerate((m4.publication_id, m4.other_publication_id)):
+        response = await m4.client.post(
+            f"{API}/attempts",
+            headers=STUDENT,
+            json={
+                "publication_id": str(publication_id),
+                "idempotency_key": f"history-page-{index}",
+                "answers": [],
+            },
+        )
+        assert response.status_code == 201, response.text
+        expected[response.json()["attempt_id"]] = str(publication_id)
+    seen = set()
+    for page in (1, 2, 3):
+        response = await m4.client.get(
+            f"{API}/students/{STUDENT_ID}/attempts",
+            headers=STUDENT,
+            params={"page": page, "page_size": 1},
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["total"] == 2 and data["page_size"] == 1 and data["page"] == page
+        assert len(data["items"]) == (1 if page < 3 else 0)
+        for row in data["items"]:
+            assert row["attempt_id"] not in seen
+            seen.add(row["attempt_id"])
+            assert row["publication_id"] == expected[row["attempt_id"]]
+            assert (row["question_count"], row["correct_count"]) == (2, 0)
+            assert (row["total_score"], row["max_score"]) == ("0.00", "10.00")
+    assert seen == set(expected)
 
 
 async def test_m4_blank_submission_retries_without_observations(m4: M4Fixture) -> None:
@@ -295,6 +540,10 @@ async def test_m4_blank_submission_retries_without_observations(m4: M4Fixture) -
     assert retry.json() == created.json()
     assert retry.json()["total_score"] == "0.00"
     assert all(item["status"] == "unanswered" for item in retry.json()["items"])
+    wrong = await m4.client.get(f"{API}/wrong-questions", headers=STUDENT)
+    assert wrong.status_code == 200, wrong.text
+    assert wrong.json()["total"] == 2
+    assert all(row["mastery"] is None for row in wrong.json()["items"])
     async with m4.sessions() as session:
         assert not (await session.scalars(select(BKTEvent.id))).all()
         assert not (await session.scalars(select(BKTParameterVersion.id))).all()

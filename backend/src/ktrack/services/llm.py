@@ -21,6 +21,8 @@ CAUSE_LABELS: dict[str, str] = {
     "slip": "会而出错（粗心）",
     "lucky_guess": "猜对但未掌握",
     "trap": "落入题目陷阱",
+    "calculation": "计算错误",
+    "reading": "审题错误",
 }
 
 _TEMPLATES: dict[str, str] = {
@@ -44,6 +46,8 @@ _TEMPLATES: dict[str, str] = {
         "本题错误集中在陷阱项 {wrong_option}，它把【{knowledge}】的成立条件悄悄放宽了。"
         "判断时先确认适用前提，再套用结论。"
     ),
+    "calculation": "订正【{knowledge}】时请分步写出计算过程，检查符号、单位和中间结果。",
+    "reading": "先标出题干的已知条件和所求，再用【{knowledge}】逐项核对适用条件。",
 }
 
 
@@ -68,7 +72,7 @@ class ExplanationContext:
         cause: str,
         knowledge: str,
         mastery: float,
-        item_id: int,
+        item_id: int | str,
         wrong_option: str = "",
         prerequisite: str = "",
         prereq_mastery: float = 0.0,
@@ -146,6 +150,9 @@ class CassetteProvider:
                 return self._fallback.explain(request)
             raise KeyError(f"磁带未命中 key={key[:12]}…（{self._path}）")
         return text
+
+    def contains(self, request: ExplanationContext) -> bool:
+        return request.cache_key() in self._entries
 
     def record(self, request: ExplanationContext, provider: LLMProvider) -> None:
         """录制：把 provider 的输出固化进磁带，供以后回归。"""

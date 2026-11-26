@@ -18,14 +18,13 @@ const offset = ref(0)
 const batchSize = 3
 const ignored = ref<Set<string>>(new Set())
 
+const candidates = computed(() => pool.value.filter((item) => !ignored.value.has(item.knowledge_id)))
 const visible = computed(() => {
-  const filtered = pool.value.filter((item) => !ignored.value.has(item.knowledge_id))
+  const filtered = candidates.value
   if (!filtered.length) return []
   const start = offset.value % filtered.length
-  const end = start + batchSize
-  return end <= filtered.length
-    ? filtered.slice(start, end)
-    : [...filtered.slice(start), ...filtered.slice(0, end - filtered.length)]
+  return Array.from({ length: Math.min(batchSize, filtered.length) },
+    (_, index) => filtered[(start + index) % filtered.length])
 })
 
 const providerLabel = computed(() => {
@@ -49,12 +48,13 @@ async function load(): Promise<void> {
 }
 
 function nextBatch(): void {
-  if (!pool.value.length) return
-  offset.value = (offset.value + batchSize) % pool.value.length
+  if (!candidates.value.length) return
+  offset.value = (offset.value + batchSize) % candidates.value.length
 }
 
 function ignoreKnowledge(item: RecommendItem): void {
   ignored.value = new Set([...ignored.value, item.knowledge_id])
+  offset.value = 0
   ElMessage.info(`已忽略「${item.knowledge_name}」，本次会话不再推荐`)
 }
 
@@ -69,7 +69,7 @@ onMounted(load)
   <div class="kt-page">
     <PageHeader
       title="推荐练习"
-      subtitle="按掌握度最低且未解锁的知识点排序，同分时优先难度低的题。理由由 Provider 生成，只解释排序，不改变排序。"
+      subtitle="优先练习已解锁且掌握度较低的知识点，按错因和难度选择未做过的题。"
     >
       <template #actions>
         <el-button @click="nextBatch">换一批</el-button>
@@ -80,7 +80,7 @@ onMounted(load)
     <el-alert type="info" :closable="false" show-icon class="recommend-alert">
       <template #title>
         解析文本来源：<strong>{{ providerLabel }}</strong>
-        <span class="kt-muted">（关闭状态，不发外部请求；未命中 cassette 时由接口层明确报错，不会静默降级）</span>
+        <span class="kt-muted">（离线生成，可直接使用）</span>
       </template>
     </el-alert>
 
@@ -130,8 +130,7 @@ onMounted(load)
     </AsyncState>
 
     <p class="recommend-note kt-muted">
-      说明：推荐接口返回的是单题（REQ-M5-003），当前后端契约里"作答"以试卷为单位（REQ-M4-001），
-      因此这里跳到该题目所属课程的已发布试卷；等"单题作答"接口冻结后即可原地开练。
+      推荐用于选择下一道练习题，课程内的正式作答以已发布试卷为单位。
     </p>
   </div>
 </template>
