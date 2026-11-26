@@ -62,6 +62,8 @@ export const causeLabel: Record<CauseCode, string> = {
   slip: '会而出错（粗心）',
   lucky_guess: '猜对但未掌握',
   trap: '落入题目陷阱',
+  calculation: '计算错误',
+  reading: '审题错误',
 }
 
 export const causeOptions: { value: CauseCode; label: string }[] = (

@@ -1,6 +1,7 @@
 """持久层公开入口。导入 models 以确保 Alembic 能看到全部表。"""
 
 from .base import Base, get_engine, get_session, get_session_factory
+from .learning_models import LearningArchive, OfficialWrongQuestion, WrongQuestionRetry
 from .m4_models import (
     BKTEvent,
     BKTParameterVersion,
@@ -41,10 +42,12 @@ __all__ = [
     "InviteCode",
     "KnowledgePoint",
     "KnowledgePointPrerequisite",
+    "LearningArchive",
     "MasterySnapshot",
     "OfficialAttempt",
     "OfficialAttemptItem",
     "OfficialMasterySnapshot",
+    "OfficialWrongQuestion",
     "Question",
     "Recommendation",
     "Test",
@@ -52,6 +55,7 @@ __all__ = [
     "User",
     "UserRole",
     "WrongQuestion",
+    "WrongQuestionRetry",
     "get_engine",
     "get_session",
     "get_session_factory",

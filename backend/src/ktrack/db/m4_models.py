@@ -89,6 +89,11 @@ class BKTEvent(UUIDPrimaryKeyMixin, Base):
             "user_id", "knowledge_point_id", "event_seq", name="uq_bkt_event_sequence"
         ),
         UniqueConstraint("attempt_item_id", name="uq_bkt_event_attempt_item"),
+        UniqueConstraint("retry_id", name="uq_bkt_event_retry"),
+        CheckConstraint(
+            "(attempt_item_id IS NOT NULL) <> (retry_id IS NOT NULL)",
+            name="bkt_event_one_source",
+        ),
         CheckConstraint("event_seq >= 1", name="bkt_event_sequence_positive"),
         Index("ix_bkt_event_course_user", "course_id", "user_id"),
     )
@@ -98,8 +103,11 @@ class BKTEvent(UUIDPrimaryKeyMixin, Base):
     knowledge_point_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("knowledge_points.id", ondelete="RESTRICT"), index=True
     )
-    attempt_item_id: Mapped[UUID] = mapped_column(
+    attempt_item_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey("official_attempt_items.id", ondelete="RESTRICT")
+    )
+    retry_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("wrong_question_retries.id", ondelete="RESTRICT")
     )
     parameter_version_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("bkt_parameter_versions.id", ondelete="RESTRICT"), index=True

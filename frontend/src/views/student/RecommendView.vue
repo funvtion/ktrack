@@ -69,7 +69,7 @@ onMounted(load)
   <div class="kt-page">
     <PageHeader
       title="推荐练习"
-      subtitle="按掌握度最低且未解锁的知识点排序，同分时优先难度低的题。理由由 Provider 生成，只解释排序，不改变排序。"
+      subtitle="优先练习已解锁且掌握度较低的知识点，按错因和难度选择未做过的题。"
     >
       <template #actions>
         <el-button @click="nextBatch">换一批</el-button>
@@ -80,7 +80,7 @@ onMounted(load)
     <el-alert type="info" :closable="false" show-icon class="recommend-alert">
       <template #title>
         解析文本来源：<strong>{{ providerLabel }}</strong>
-        <span class="kt-muted">（关闭状态，不发外部请求；未命中 cassette 时由接口层明确报错，不会静默降级）</span>
+        <span class="kt-muted">（离线生成，可直接使用）</span>
       </template>
     </el-alert>
 
@@ -130,8 +130,7 @@ onMounted(load)
     </AsyncState>
 
     <p class="recommend-note kt-muted">
-      说明：推荐接口返回的是单题（REQ-M5-003），当前后端契约里"作答"以试卷为单位（REQ-M4-001），
-      因此这里跳到该题目所属课程的已发布试卷；等"单题作答"接口冻结后即可原地开练。
+      推荐用于选择下一道练习题，课程内的正式作答以已发布试卷为单位。
     </p>
   </div>
 </template>

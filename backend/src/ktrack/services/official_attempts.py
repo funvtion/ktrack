@@ -31,6 +31,7 @@ from .publication_snapshot import (
     load_for_result,
     resolve_publication_course,
 )
+from .wrong_book import record_wrong_questions
 
 
 def _grade(snapshot: PublicationSnapshot, answers: list[SubmittedAnswer]) -> GradedSubmission:
@@ -172,6 +173,17 @@ async def _save_submission(
             (row.id, point_by_item[row.publication_item_id], row.status == "correct")
             for row in items
             if row.status != "unanswered"
+        ],
+    )
+    question_by_item = {item.item_id: item.source_question_id for item in snapshot.items}
+    await record_wrong_questions(
+        session,
+        user_id,
+        attempt.submitted_at,
+        [
+            (question_by_item[row.publication_item_id], row.id)
+            for row in items
+            if row.status != "correct"
         ],
     )
     await session.flush()

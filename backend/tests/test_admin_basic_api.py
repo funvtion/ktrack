@@ -167,7 +167,8 @@ async def test_stats_soft_deleted_and_unavailable_metrics(setup_db: tuple) -> No
         == 1
     )
     assert data["knowledge_point_count"] == 5 and data["question_count"] == 4
-    assert data["attempt_count"] is data["avg_mastery"] is data["active_today"] is None
+    assert data["attempt_count"] == data["active_today"] == 0
+    assert data["avg_mastery"] is None
 
 
 async def test_role_replacement_audit_and_realtime_revocation(setup_db: tuple) -> None:

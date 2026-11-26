@@ -72,7 +72,7 @@ const curveOption = computed<EChartsOption>(() => {
       type: 'line' as const,
       smooth: true,
       symbolSize: 4,
-      data: row.points.map((point) => point.mastery),
+      data: overall.map(({ date }) => row.points.find((point) => point.date === date)?.mastery ?? null),
       lineStyle: { width: 1.8, color: colors[(index + 1) % colors.length] },
       itemStyle: { color: colors[(index + 1) % colors.length] },
     })),

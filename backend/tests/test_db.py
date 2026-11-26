@@ -29,7 +29,7 @@ def _clear_singletons() -> Iterator[None]:
 
 class TestBase:
     def test_metadata_contains_the_frozen_tables(self) -> None:
-        # 18 张既有表、7 张发布表和 5 张正式作答与追踪表。
+        # 现有业务表和新增的错题、订正及学情归档表。
         assert set(Base.metadata.tables) == {
             "attempts",
             "audit_logs",
@@ -43,10 +43,12 @@ class TestBase:
             "invite_codes",
             "knowledge_points",
             "kp_prerequisites",
+            "learning_archives",
             "mastery_snapshots",
             "official_attempt_items",
             "official_attempts",
             "official_mastery_snapshots",
+            "official_wrong_questions",
             "publication_items",
             "publication_targets",
             "publications",
@@ -61,6 +63,7 @@ class TestBase:
             "user_roles",
             "users",
             "wrong_questions",
+            "wrong_question_retries",
         }
 
     async def test_schema_and_seed_are_sqlite_compatible_and_idempotent(self) -> None:

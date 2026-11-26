@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..db.m4_models import OfficialAttempt
 from ..db.models import (
     AuditLog,
     ClassGroup,
@@ -22,6 +23,7 @@ from ..db.models import (
     User,
     UserRole,
 )
+from .learning_analytics import SHANGHAI, latest_mastery_query
 
 # pylint: disable=not-callable
 
@@ -103,6 +105,8 @@ async def list_users(
 
 async def basic_stats(session: AsyncSession) -> dict[str, Any]:
     # 一条 SQL 内统计，避免多个 HTTP/SQL 往返及角色/班级 join 造成重复计数。
+    latest = latest_mastery_query().subquery()
+    midnight = datetime.combine(datetime.now(SHANGHAI).date(), time.min, SHANGHAI).astimezone(UTC)
     counts = {
         "user_count": select(func.count()).select_from(User),
         "course_count": select(func.count()).select_from(Course),
@@ -111,6 +115,11 @@ async def basic_stats(session: AsyncSession) -> dict[str, Any]:
         "question_count": select(func.count())
         .select_from(Question)
         .where(Question.is_deleted.is_(False)),
+        "attempt_count": select(func.count()).select_from(OfficialAttempt),
+        "avg_mastery": select(func.avg(latest.c.mastery)).where(latest.c.rank == 1),
+        "active_today": select(func.count(func.distinct(OfficialAttempt.user_id))).where(
+            OfficialAttempt.submitted_at >= midnight
+        ),
     }
     for role in ("student", "teacher", "admin"):
         counts[f"{role}_count"] = (
@@ -125,9 +134,7 @@ async def basic_stats(session: AsyncSession) -> dict[str, Any]:
         .mappings()
         .one()
     )
-    return dict(
-        row, attempt_count=None, avg_mastery=None, active_today=None, generated_at=datetime.now(UTC)
-    )
+    return dict(row, generated_at=datetime.now(UTC))
 
 
 def audit_filters(actor: str, action: str, start: date | None, end: date | None) -> list[Any]:

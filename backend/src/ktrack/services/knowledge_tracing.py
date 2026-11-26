@@ -7,14 +7,15 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVarTuple
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from sqlalchemy import Row, select
+from sqlalchemy import Row, Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.functions import max as sql_max
 
 from ..core.security import CurrentUser
+from ..db.learning_models import WrongQuestionRetry
 from ..db.m4_models import (
     BKTEvent,
     BKTParameterVersion,
@@ -158,6 +159,7 @@ async def record_observations(
     course_id: UUID,
     user_id: UUID,
     observations: Sequence[tuple[UUID, UUID, bool]],
+    from_retry: bool = False,
 ) -> None:
     """Write events and snapshots in publication order under the caller's course lock."""
     if not observations:
@@ -171,7 +173,7 @@ async def record_observations(
         user_id=user_id,
         points={point_id for _, point_id, _ in observations},
     )
-    for attempt_item_id, point_id, correct in observations:
+    for source_id, point_id, correct in observations:
         seq, prior = states.get(point_id, (0, None))
         if seq and prior is None:
             raise RuntimeError("missing derived mastery state")
@@ -181,7 +183,8 @@ async def record_observations(
             course_id=course_id,
             user_id=user_id,
             knowledge_point_id=point_id,
-            attempt_item_id=attempt_item_id,
+            attempt_item_id=None if from_retry else source_id,
+            retry_id=source_id if from_retry else None,
             parameter_version_id=config.id,
             event_seq=seq + 1,
             algorithm_version=BKT_ALGORITHM_VERSION,
@@ -192,10 +195,26 @@ async def record_observations(
         states[point_id] = (seq + 1, mastery)
 
 
+_Columns = TypeVarTuple("_Columns")
+
+
+def with_observation_source(query: Select[*_Columns]) -> Select[*_Columns]:
+    """Join the originating official attempt for a submission or a later correction."""
+    return (
+        query.outerjoin(WrongQuestionRetry, WrongQuestionRetry.id == BKTEvent.retry_id)
+        .join(
+            OfficialAttemptItem,
+            OfficialAttemptItem.id
+            == func.coalesce(BKTEvent.attempt_item_id, WrongQuestionRetry.source_attempt_item_id),
+        )
+        .join(OfficialAttempt, OfficialAttempt.id == OfficialAttemptItem.attempt_id)
+    )
+
+
 async def _replay_rows(
     session: AsyncSession, course_id: UUID, student_id: UUID, teacher_id: UUID | None = None
 ) -> Sequence[Row[BKTEvent, BKTParameterVersion, UUID, UUID, int]]:
-    query = (
+    query = with_observation_source(
         select(
             BKTEvent,
             BKTParameterVersion,
@@ -205,9 +224,9 @@ async def _replay_rows(
         )
         .select_from(BKTEvent)
         .join(BKTParameterVersion, BKTParameterVersion.id == BKTEvent.parameter_version_id)
-        .join(OfficialAttemptItem, OfficialAttemptItem.id == BKTEvent.attempt_item_id)
-        .join(OfficialAttempt, OfficialAttempt.id == OfficialAttemptItem.attempt_id)
-        .join(PublicationItem, PublicationItem.id == OfficialAttemptItem.publication_item_id)
+    )
+    query = (
+        query.join(PublicationItem, PublicationItem.id == OfficialAttemptItem.publication_item_id)
         .where(BKTEvent.course_id == course_id, BKTEvent.user_id == student_id)
         .order_by(BKTEvent.knowledge_point_id, BKTEvent.event_seq)
     )
@@ -255,6 +274,7 @@ async def replay(
                     {
                         "attempt_id": attempt_id,
                         "item_id": item_id,
+                        "retry_id": event.retry_id,
                         "position": position,
                         "correct": event.correct,
                         "parameter_version_id": config.id,

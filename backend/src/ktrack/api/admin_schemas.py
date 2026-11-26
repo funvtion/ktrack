@@ -35,9 +35,9 @@ class AdminStatsOut(BaseModel):
     knowledge_point_count: int
     class_count: int
     question_count: int
-    attempt_count: None = None
-    avg_mastery: None = None
-    active_today: None = None
+    attempt_count: int
+    avg_mastery: float | None
+    active_today: int
     generated_at: datetime
 
 

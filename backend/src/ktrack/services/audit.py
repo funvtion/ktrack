@@ -10,6 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.security import CurrentUser
 from ..db.models import AuditLog
 
 
@@ -31,4 +32,25 @@ def write_audit(
             object_id=object_id,
             details=details or {},
         )
+    )
+
+
+def write_management_audit(
+    session: AsyncSession,
+    *,
+    actor: CurrentUser,
+    action: str,
+    object_type: str,
+    object_id: UUID,
+) -> None:
+    write_audit(
+        session,
+        actor_id=actor.user_id,
+        action=action,
+        object_type=object_type,
+        object_id=str(object_id),
+        details={
+            "actor_role": "admin" if "admin" in actor.roles else "teacher",
+            "result": "success",
+        },
     )

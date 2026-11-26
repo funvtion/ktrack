@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import type { EChartsOption } from 'echarts'
 import { adminApi } from '@/api'
 import type { AdminBasicStats as AdminStats } from '@/api/adminTypes'
+import { percent } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
 import EChart from '@/components/EChart.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -88,7 +89,7 @@ onMounted(load)
 
 <template>
   <div class="kt-page">
-    <PageHeader title="数据看板" subtitle="用户、课程、知识点、班级和题目的实时统计；作答与知识追踪指标待业务模块接入。">
+    <PageHeader title="数据看板" subtitle="查看用户、课程、正式作答和掌握度统计。">
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
@@ -100,6 +101,12 @@ onMounted(load)
         <StatCard label="课程数" :value="stats?.course_count ?? 0" unit="门" tone="success" />
         <StatCard label="题目总量" :value="stats?.question_count ?? 0" unit="道" tone="warning" />
         <StatCard label="知识点" :value="stats?.knowledge_point_count ?? '—'" unit="个" tone="info" />
+      </div>
+
+      <div class="kt-grid kt-grid--3 stats-row">
+        <StatCard label="正式作答" :value="stats?.attempt_count ?? '—'" unit="份" tone="primary" />
+        <StatCard label="平均掌握度" :value="percent(stats?.avg_mastery)" tone="success" />
+        <StatCard label="今日提交学生" :value="stats?.active_today ?? '—'" unit="人" tone="info" />
       </div>
 
       <div class="kt-grid kt-grid--4 stats-row">
@@ -127,8 +134,8 @@ onMounted(load)
           <el-descriptions-item label="题目总量">
             包含草稿、已发布和停用题目，排除软删除；课程、知识点和班级按现有记录统计。
           </el-descriptions-item>
-          <el-descriptions-item label="暂未接入">
-            作答总量、平均掌握度和今日活跃尚未接入完整业务统计，不以 0 代替。请等待作答与追踪模块集成。
+          <el-descriptions-item label="作答与掌握度">
+            按正式试卷提交计数。掌握度取每名学生在各知识点的最新快照，再求平均。今日人数按北京时间去重。
           </el-descriptions-item>
           <el-descriptions-item label="数据来源">
             关闭 Mock 时读取当前数据库，点击刷新重新统计。演示模式数据仅用于界面演示。
