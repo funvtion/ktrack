@@ -111,6 +111,39 @@ uv run --no-sync python backend/scripts/seed_demo_extended.py --bootstrap --appl
 
 ## 演示账号
 
+### 六班教学演示
+
+六班脚本在本地 PostgreSQL 的 `ktrack_classroom_demo` 里生成三门课程。数学1班和数学2班共用教师，物理2班有主讲和协同教师。两组各 15 名虚构学生分别修读三门课。
+
+首次从仓库根目录运行下面的命令。启动 Docker Desktop 后创建专用数据库，再让脚本迁移并生成数据。目标数据库已经创建时，从预览命令继续。
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+uv sync --locked --extra dev
+docker compose up -d --wait db cache
+docker compose exec -T db createdb -U ktrack ktrack_classroom_demo
+
+# 预览目标库及场景规模
+uv run --no-sync python backend/scripts/seed_classroom_demo.py
+# 执行迁移并生成六班样本
+uv run --no-sync python backend/scripts/seed_classroom_demo.py --apply --bootstrap
+```
+
+脚本从 `.env` 或当前进程环境读取数据库连接，使用同一 PostgreSQL 实例内的 `ktrack_classroom_demo`。如果自定义了 Docker 的 PostgreSQL 用户，创建数据库时使用相应用户名。脚本执行中断后，可用同一条命令继续生成。再次执行会复用对应的班级、正式提交和归档。
+
+在本机启动六班演示前，备份 `.env`，将其中 `DATABASE_URL` 的数据库名换成 `ktrack_classroom_demo`，再运行本手册的 Start 命令。已运行的前后端可以用脚本的 Stop 和 Start 重启以加载配置。
+
+| 可用账号 | 授课或学习范围 |
+| --- | --- |
+| `teacher_demo` | 数学1班和2班 |
+| `teacher_bio_demo` | 生物1班和2班 |
+| `teacher_physics_demo` | 物理1班和2班 |
+| `teacher_physics_partner` | 物理2班 |
+| `student_demo` | 三科1班 |
+| `classroom_student_01` 至 `classroom_student_15` | 三科2班 |
+
+所有新增账号沿用下方的演示口令。空库生成后可查看 9 份发布试卷、3 份待发布草稿、180 份正式作答、错题与订正，以及数学1班的 CSV 学情归档。试卷标题带「[模拟]」标记。
+
 全部为虚构演示信息，共用公开本地演示口令 `KTrackDemo123!`。它不会重置已修改过的密码。
 
 | 账号 | 姓名/角色 |
