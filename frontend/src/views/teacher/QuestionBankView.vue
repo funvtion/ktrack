@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { EChartsOption } from 'echarts'
 import {
   courseApi,
+  isMockMode,
   questionApi,
   type Course,
   type KnowledgeNode,
@@ -32,6 +33,7 @@ const page = ref(1)
 const size = ref(10)
 
 const courses = ref<Course[]>([])
+const teachingCourseIds = ref(new Set<string>())
 const tree = ref<KnowledgeNode[]>([])
 const stats = ref<QuestionStats | null>(null)
 
@@ -57,6 +59,7 @@ const knowledgeOptions = computed(() => {
 })
 
 const importVisible = ref(false)
+const canRequestSelectedCourse = computed(() => canRequestCourse(filters.course_id))
 
 const statOption = computed<EChartsOption>(() => {
   const byDifficulty = stats.value?.by_difficulty ?? {}
@@ -99,9 +102,16 @@ const statOption = computed<EChartsOption>(() => {
 })
 
 async function loadCourses(): Promise<void> {
-  const result = await courseApi.list({ page: 1, page_size: 50 })
+  const [result, teaching] = await Promise.all([
+    courseApi.list({ page: 1, page_size: 50 }),
+    isAdmin.value || isMockMode ? [] : courseApi.teaching(),
+  ])
   courses.value = result.items
-  if (!filters.course_id && result.items.length) filters.course_id = result.items[0].id
+  teachingCourseIds.value = new Set(teaching.map((course) => course.course_id))
+  if (!filters.course_id) {
+    filters.course_id = (isAdmin.value ? result.items[0] : result.items.find((course) => canRequestCourse(course.id)))?.id
+      ?? result.items[0]?.id ?? ''
+  }
 }
 
 async function loadTree(): Promise<void> {
@@ -159,15 +169,26 @@ async function removeQuestion(row: Question): Promise<void> {
 
 function goCreate(): void {
   if (!isAdmin.value) {
-    void router.push('/teach/question-requests')
+    void router.push({
+      name: 'teach-question-requests',
+      query: canRequestSelectedCourse.value ? { course_id: filters.course_id } : {},
+    })
     return
   }
   void router.push({ path: '/teach/questions/new', query: { course_id: filters.course_id } })
 }
 
+function canRequestCourse(courseId: string): boolean {
+  return isMockMode || teachingCourseIds.value.has(courseId)
+}
+
 function goEdit(row: Question): void {
   if (!isAdmin.value) {
-    void router.push('/teach/question-requests')
+    if (!canRequestCourse(row.course_id)) return
+    void router.push({
+      name: 'teach-question-requests',
+      query: { course_id: row.course_id, question_id: row.id },
+    })
     return
   }
   // 后端没有 GET /questions/{id}，编辑页靠 course_id + code 回查（C-02）
@@ -225,7 +246,7 @@ onMounted(async () => {
   <div class="kt-page">
     <PageHeader title="题库管理" subtitle="四种客观题：单选、多选、判断、填空。题干与答案一致性由服务端校验，前端只做体验优化。">
       <template #actions>
-        <el-button :disabled="!filters.course_id" @click="importVisible = true">
+        <el-button :disabled="!filters.course_id || (!isAdmin && !canRequestSelectedCourse)" @click="importVisible = true">
           <el-icon><Upload /></el-icon>{{ isAdmin ? '批量导入' : 'CSV 导入申请' }}
         </el-button>
         <el-button type="primary" @click="goCreate">
@@ -243,6 +264,9 @@ onMounted(async () => {
     >
       教师可在“题目申请”提交新增、修改、删除和状态变更，也可上传 CSV 生成待审核的批量导入申请。管理员批准后写入正式题目与版本。
       管理员仍可在本页直接维护，所有正式内容变更写版本与审计。
+      <p v-if="!isAdmin && filters.course_id && !canRequestSelectedCourse">
+        你当前未被安排教授这门课的任何班级。可请管理员直接维护题目，或由有权限的人员安排授课后再申请。
+      </p>
     </el-alert>
 
     <div class="bank-layout">
@@ -317,7 +341,8 @@ onMounted(async () => {
             </el-table-column>
             <el-table-column label="操作" width="128" fixed="right">
               <template #default="{ row }">
-                <el-button text size="small" type="primary" @click="goEdit(row)">{{ isAdmin ? '编辑' : '申请修改' }}</el-button>
+                <el-button v-if="isAdmin || canRequestCourse(row.course_id)" text size="small" type="primary" @click="goEdit(row)">{{ isAdmin ? '编辑' : '申请修改' }}</el-button>
+                <span v-else class="kt-muted">未授课</span>
                 <el-button v-if="isAdmin" text size="small" type="danger" @click="removeQuestion(row)">删除</el-button>
               </template>
             </el-table-column>

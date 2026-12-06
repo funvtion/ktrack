@@ -13,11 +13,11 @@ import type {
 export const attemptApi = {
   submit: (payload: SubmitAttemptPayload) => post<AttemptResult>('/attempts', payload),
   result: (attemptId: string) => get<AttemptResult>(`/attempts/${attemptId}`),
-  history: async (studentId: string, page = 1, size = 10): Promise<Page<AttemptHistoryItem>> => {
+  history: async (studentId: string, page = 1, size = 10, courseId?: string): Promise<Page<AttemptHistoryItem>> => {
     if (isMockMode) {
-      return get<Page<AttemptHistoryItem>>(`/students/${studentId}/attempts`, { page, size })
+      return get<Page<AttemptHistoryItem>>(`/students/${studentId}/attempts`, { page, size, course_id: courseId })
     }
-    const history = await officialAttemptApi.history(studentId, page, size)
+    const history = await officialAttemptApi.history(studentId, page, size, courseId)
     return {
       ...history,
       items: history.items.map((item) => ({

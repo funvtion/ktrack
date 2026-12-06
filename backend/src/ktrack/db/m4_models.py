@@ -28,6 +28,20 @@ from .base import Base
 from .models import UUIDPrimaryKeyMixin
 
 
+class OfficialPracticeSession(Base):
+    """Records entry into an official paper across tabs and devices."""
+
+    __tablename__ = "official_practice_sessions"
+
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    publication_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("publications.id", ondelete="CASCADE"), primary_key=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=now())
+
+
 class OfficialAttempt(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "official_attempts"
     __table_args__ = (

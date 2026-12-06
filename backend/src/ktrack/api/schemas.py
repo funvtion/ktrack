@@ -132,6 +132,18 @@ class InviteCodeOut(BaseModel):
     is_active: bool
 
 
+class ClassInviteCodeOut(InviteCodeOut):
+    class_name: str
+
+
+class ClassMemberOut(BaseModel):
+    user_id: UUID
+    username: str
+    display_name: str
+    joined_at: datetime
+    avg_mastery: float | None
+
+
 # ================================================================ A 授课权限基础（只读）
 
 
@@ -529,6 +541,10 @@ class QuestionVersionListOut(BaseModel):
     items: list[QuestionVersionOut]
 
 
+class QuestionRequestBaselineOut(QuestionOut):
+    content_hash: str
+
+
 # ---------------------------------------------------------------- M4 草稿与发布
 
 
@@ -678,6 +694,7 @@ class PublicationSummaryOut(BaseModel):
     question_count: int
     total_score: str
     published_at: datetime
+    ended_at: datetime | None = None
     target_count: int
 
 
@@ -712,6 +729,8 @@ class PublicationDetailOut(BaseModel):
     version_no: int
     publisher: PublicationPublisherOut
     published_at: datetime
+    ended_at: datetime | None = None
+    can_end: bool = False
     question_count: int
     total_score: str
     grading_version: str
@@ -736,6 +755,7 @@ class StudentPublicationSummaryOut(BaseModel):
     course_id: UUID
     version_no: int
     published_at: datetime
+    ended_at: datetime | None = None
     question_count: int
     total_score: str
     submitted: bool
@@ -760,5 +780,6 @@ class StudentPublicationOut(BaseModel):
     total_score: str
     submitted: bool
     can_submit: bool
+    ended_at: datetime | None = None
     attempt_id: UUID | None = None
     items: list[StudentPublicationItemOut]

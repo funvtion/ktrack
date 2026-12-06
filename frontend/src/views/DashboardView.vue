@@ -5,14 +5,16 @@ import type { EChartsOption } from 'echarts'
 import {
   attemptApi,
   classApi,
+  isMockMode,
   learningApi,
+  publicationApi,
   questionApi,
   adminApi,
   type AttemptHistoryItem,
   type ClassGroup,
   type LearningCurve,
+  type PublicationSummary,
   type RecommendItem,
-  type TestPaper,
   type WrongQuestion,
 } from '@/api'
 import type { AdminBasicStats as AdminStats, AdminAuditLog as AuditLog } from '@/api/adminTypes'
@@ -36,8 +38,12 @@ const recommend = ref<RecommendItem[]>([])
 const curve = ref<LearningCurve | null>(null)
 
 const classes = ref<ClassGroup[]>([])
-const papers = ref<TestPaper[]>([])
 const questionTotal = ref(0)
+const recentPublicationLimit = 6
+const publications = ref<Pick<PublicationSummary, 'id' | 'title' | 'question_count' | 'published_at'>[]>([])
+const publicationTotal = ref<number | null>(null)
+const publicationsLoading = ref(false)
+const publicationsError = ref('')
 
 const stats = ref<AdminStats | null>(null)
 const logs = ref<AuditLog[]>([])
@@ -129,6 +135,35 @@ const curveOption = computed<EChartsOption>(() => {
   }
 })
 
+async function loadPublications(): Promise<void> {
+  publicationsLoading.value = true
+  publicationsError.value = ''
+  publicationTotal.value = null
+  try {
+    if (isMockMode) {
+      const published = (await questionApi.papers())
+        .filter((paper) => paper.status === 'published')
+        .map((paper) => ({ ...paper, published_at: paper.created_at }))
+      publicationTotal.value = published.length
+      publications.value = published
+    } else {
+      const courseIds = [...new Set(classes.value.map((group) => group.course_id))]
+      const pages = await Promise.all(courseIds.map((course_id) =>
+        publicationApi.list({ course_id, page: 1, page_size: recentPublicationLimit }),
+      ))
+      publicationTotal.value = pages.reduce((total, page) => total + page.total, 0)
+      publications.value = pages.flatMap((page) => page.items)
+    }
+    publications.value = publications.value
+      .sort((left, right) => Date.parse(right.published_at) - Date.parse(left.published_at))
+      .slice(0, recentPublicationLimit)
+  } catch (err) {
+    publicationsError.value = err instanceof Error ? err.message : '试卷列表加载失败'
+  } finally {
+    publicationsLoading.value = false
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
@@ -146,14 +181,13 @@ async function load(): Promise<void> {
       recommend.value = recommendList
       curve.value = curveData
     } else if (isTeacher.value) {
-      const [classList, paperList, questionPage] = await Promise.all([
+      const [classList, questionPage] = await Promise.all([
         classApi.list(),
-        questionApi.papers(),
         questionApi.list({ page: 1, page_size: 1 }),
       ])
       classes.value = classList
-      papers.value = paperList
       questionTotal.value = questionPage.total
+      void loadPublications()
     } else {
       const [statsData, logPage] = await Promise.all([
         adminApi.stats(),
@@ -292,7 +326,7 @@ onMounted(load)
             tone="success"
           />
           <StatCard label="题库总量" :value="questionTotal" unit="道" tone="warning" hint="含草稿与停用" />
-          <StatCard label="试卷" :value="papers.length" unit="份" tone="info" :hint="`已发布 ${papers.filter((p) => p.status === 'published').length} 份`" />
+          <StatCard label="已发布试卷" :value="publicationTotal ?? '—'" :unit="publicationTotal === null ? '' : '份'" tone="info" />
         </div>
 
         <div class="kt-grid dashboard__main">
@@ -315,20 +349,22 @@ onMounted(load)
           </section>
 
           <section class="kt-card kt-card--pad">
-            <div class="kt-section-title">最近试卷</div>
-            <el-table :data="papers.slice(0, 6)" size="small">
-              <el-table-column prop="title" label="试卷" min-width="160" show-overflow-tooltip />
-              <el-table-column label="题量" width="70">
-                <template #default="{ row }">{{ row.question_count }}</template>
-              </el-table-column>
-              <el-table-column label="状态" width="86">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="row.status === 'published' ? 'success' : 'info'">
-                    {{ row.status === 'published' ? '已发布' : '草稿' }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-            </el-table>
+            <div class="kt-section-title">最近发布</div>
+            <AsyncState
+              :loading="publicationsLoading"
+              :error="publicationsError"
+              :empty="publications.length === 0"
+              empty-text="暂无已发布试卷"
+              @retry="loadPublications"
+            >
+              <el-table :data="publications" size="small">
+                <el-table-column prop="title" label="试卷" min-width="160" show-overflow-tooltip />
+                <el-table-column prop="question_count" label="题量" width="70" />
+                <el-table-column label="发布时间" width="130">
+                  <template #default="{ row }">{{ formatDateTime(row.published_at) }}</template>
+                </el-table-column>
+              </el-table>
+            </AsyncState>
           </section>
         </div>
 

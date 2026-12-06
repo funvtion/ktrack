@@ -12,10 +12,15 @@ from ..core.security import CurrentUser, get_current_user, require_roles
 from ..db import get_session
 from ..db.models import ClassGroup, ClassTeacher, RoleName, UserRole
 from ..services import auth as auth_service
+from ..services import learning_analytics
 from ..services import permissions as permissions_service
+from ..services.errors import ServiceError
+from ..services.learning_access import class_scope
 from .common import parse_uuid
 from .schemas import (
     ClassCreateIn,
+    ClassInviteCodeOut,
+    ClassMemberOut,
     ClassOut,
     ClassSummaryOut,
     ClassTeacherAddIn,
@@ -76,6 +81,29 @@ async def join_class(
     return await auth_service.join_class(session, code=payload.code, user_id=current.user_id)
 
 
+async def _managed_class(
+    class_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    actor: CurrentUser = Depends(require_roles("teacher", "admin")),
+) -> ClassGroup:
+    try:
+        return await class_scope(session, actor, class_id)
+    except ServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail="班级不存在或无权管理") from exc
+
+
+@router.get(
+    "/classes/{class_id}/members",
+    response_model=list[ClassMemberOut],
+    summary="读取班级名册（本班授课教师/管理员）",
+)
+async def get_class_members(
+    group: ClassGroup = Depends(_managed_class),
+    session: AsyncSession = Depends(get_session),
+) -> list[ClassMemberOut]:
+    return [ClassMemberOut(**row) for row in await learning_analytics.member_roster(session, group)]
+
+
 @router.delete(
     "/classes/{class_id}/members/{member_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -94,6 +122,20 @@ async def remove_member(
         actor_id=teacher.user_id,
         is_admin="admin" in teacher.roles,
     )
+
+
+@router.get(
+    "/classes/{class_id}/invite-codes",
+    response_model=list[ClassInviteCodeOut],
+    summary="读取班级邀请码（本班授课教师/管理员）",
+)
+async def get_class_invite_codes(
+    group: ClassGroup = Depends(_managed_class),
+    session: AsyncSession = Depends(get_session),
+) -> list[ClassInviteCodeOut]:
+    return [
+        ClassInviteCodeOut(**row) for row in await auth_service.list_invite_codes(session, group)
+    ]
 
 
 @router.post(

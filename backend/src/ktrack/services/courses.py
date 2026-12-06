@@ -33,6 +33,7 @@ from ..db.models import (
     TestQuestion,
     User,
 )
+from ..db.timetable_models import HomeroomCourse
 from . import permissions
 from .errors import ServiceError
 
@@ -225,12 +226,24 @@ async def update_course(
 ) -> dict[str, Any]:
     """修改课程；``code`` 与 ``owner_id`` 创建后不可变。"""
     await ensure_can_manage_course(session, user_id=user_id, roles=roles, course_id=course_id)
+    if semester is not None and not await permissions.lock_course(session, course_id=course_id):
+        raise ServiceError(403, "forbidden", "course not found or access denied")
     course = await session.scalar(select(Course).where(Course.id == course_id))
     if course is None:
         raise ServiceError(403, "forbidden", "course not found or access denied")
     if name is not None:
         course.name = name
-    if semester is not None:
+    if semester is not None and semester != course.semester:
+        mapped = await session.scalar(
+            select(HomeroomCourse.class_id)
+            .join(ClassGroup, ClassGroup.id == HomeroomCourse.class_id)
+            .where(ClassGroup.course_id == course_id)
+            .limit(1)
+        )
+        if mapped is not None:
+            raise ServiceError(
+                409, "course_in_timetable", "请先解除课程班与行政班的关联，再修改课程学期"
+            )
         course.semester = semester
     await session.flush()
     owner_name = await session.scalar(select(User.display_name).where(User.id == course.owner_id))

@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   courseApi,
+  isMockMode,
   tracingApi,
   type Course,
   type CourseTracingConfig,
@@ -16,9 +17,9 @@ import PageHeader from '@/components/PageHeader.vue'
 const session = useSessionStore()
 const isAdmin = computed(() => session.hasRole('admin'))
 
-const courses = ref<Course[]>([])
+const courses = ref<Pick<Course, 'id' | 'code' | 'name'>[]>([])
 const courseId = ref('')
-const loading = ref(false)
+const loading = ref(true)
 const error = ref('')
 const config = ref<CourseTracingConfig | null>(null)
 const saving = ref(false)
@@ -35,22 +36,33 @@ const replayLoading = ref(false)
 const replay = ref<TracingReplay | null>(null)
 const rebuilding = ref(false)
 
-function showError(err: unknown, fallback: string): void {
+function errorMessage(err: unknown, fallback: string): string {
   const m2 = m2ErrorOf(err)
-  ElMessage.error(m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : fallback)
+  return m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : fallback
 }
 
-async function loadCourses(): Promise<void> {
+async function loadPage(): Promise<void> {
+  loading.value = true
+  error.value = ''
   try {
-    const data = await courseApi.list({ page: 1, page_size: 100 })
-    courses.value = data.items
-    courseId.value = data.items[0]?.id ?? ''
+    courses.value = isAdmin.value || isMockMode
+      ? (await courseApi.list({ page: 1, page_size: 100 })).items
+      : (await courseApi.teaching()).map(({ course_id, code, name }) => ({ id: course_id, code, name }))
+    if (!courses.value.some((course) => course.id === courseId.value)) {
+      courseId.value = courses.value[0]?.id ?? ''
+      replay.value = null
+      studentId.value = ''
+    }
+    await loadConfig()
   } catch (err) {
-    showError(err, '课程加载失败')
+    error.value = errorMessage(err, '课程加载失败')
+  } finally {
+    loading.value = false
   }
 }
 
 async function loadConfig(): Promise<void> {
+  config.value = null
   if (!courseId.value) return
   loading.value = true
   error.value = ''
@@ -58,11 +70,16 @@ async function loadConfig(): Promise<void> {
     config.value = await tracingApi.config(courseId.value)
     Object.assign(form, config.value.params)
   } catch (err) {
-    config.value = null
-    error.value = err instanceof Error ? err.message : '追踪参数加载失败'
+    error.value = errorMessage(err, '追踪参数加载失败')
   } finally {
     loading.value = false
   }
+}
+
+async function changeCourse(): Promise<void> {
+  replay.value = null
+  studentId.value = ''
+  await loadConfig()
 }
 
 async function saveConfig(): Promise<void> {
@@ -76,7 +93,7 @@ async function saveConfig(): Promise<void> {
     Object.assign(form, config.value.params)
     ElMessage.success('参数已保存，仅影响之后的作答')
   } catch (err) {
-    showError(err, '参数保存失败')
+    ElMessage.error(errorMessage(err, '参数保存失败'))
   } finally {
     saving.value = false
   }
@@ -92,7 +109,7 @@ async function runReplay(): Promise<void> {
   try {
     replay.value = await tracingApi.replay(studentId.value.trim(), courseId.value)
   } catch (err) {
-    showError(err, '重放加载失败')
+    ElMessage.error(errorMessage(err, '重放加载失败'))
   } finally {
     replayLoading.value = false
   }
@@ -111,16 +128,13 @@ async function rebuild(): Promise<void> {
     })
     ElMessage.success(`重建完成：${result.event_count} 个事件`)
   } catch (err) {
-    showError(err, '重建失败')
+    ElMessage.error(errorMessage(err, '重建失败'))
   } finally {
     rebuilding.value = false
   }
 }
 
-onMounted(async () => {
-  await loadCourses()
-  await loadConfig()
-})
+onMounted(loadPage)
 </script>
 
 <template>
@@ -128,13 +142,27 @@ onMounted(async () => {
     <PageHeader title="知识追踪参数与重放" subtitle="课程级 BKT 参数只影响之后的新作答；历史重放使用原参数与事件顺序，管理员可重建派生快照。" />
 
     <div class="toolbar">
-      <el-select v-model="courseId" class="toolbar__course" filterable @change="loadConfig">
+      <el-select
+        v-model="courseId"
+        class="toolbar__course"
+        aria-label="课程"
+        placeholder="选择课程"
+        :disabled="loading || saving || replayLoading || rebuilding"
+        filterable
+        @change="changeCourse"
+      >
         <el-option v-for="course in courses" :key="course.id" :label="`${course.code} · ${course.name}`" :value="course.id" />
       </el-select>
-      <el-button @click="loadConfig">刷新参数</el-button>
+      <el-button :disabled="loading || saving || replayLoading || rebuilding" @click="loadPage">刷新参数</el-button>
     </div>
 
-    <AsyncState :loading="loading" :error="error" @retry="loadConfig">
+    <AsyncState
+      :loading="loading"
+      :error="error"
+      :empty="!courses.length"
+      :empty-text="isAdmin ? '暂无课程' : '暂无授课课程'"
+      @retry="loadPage"
+    >
       <template v-if="config">
         <div class="kt-card kt-card--pad">
           <div class="kt-section-title">BKT 参数（版本 v{{ config.version }}，生效于 {{ config.effective_at }}）</div>
@@ -152,7 +180,7 @@ onMounted(async () => {
       </template>
     </AsyncState>
 
-    <div class="kt-card kt-card--pad replay-card">
+    <div v-if="courseId && !loading && !error" class="kt-card kt-card--pad replay-card">
       <div class="kt-section-title">学生重放 / 重建</div>
       <div class="replay-toolbar">
         <el-input v-model="studentId" placeholder="学生 UUID" class="kt-mono replay-toolbar__student" />

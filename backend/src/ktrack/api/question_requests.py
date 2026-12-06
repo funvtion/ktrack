@@ -25,6 +25,7 @@ from ..services.errors import ServiceError
 from .errors import M2Route
 from .schemas import (
     QuestionRequestApproveOut,
+    QuestionRequestBaselineOut,
     QuestionRequestCreateIn,
     QuestionRequestListOut,
     QuestionRequestOut,
@@ -171,6 +172,23 @@ async def withdraw_question_request(
         session, request_id=request_id, requester_id=current.user_id
     )
     return QuestionRequestOut(**data)
+
+
+@router.get(
+    "/questions/{question_id}/request-baseline",
+    response_model=QuestionRequestBaselineOut,
+    summary="读取申请表初始题面和对应内容摘要",
+)
+async def get_question_request_baseline(
+    question_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current: CurrentUser = Depends(require_roles(*_WRITE_ROLES)),
+) -> QuestionRequestBaselineOut:
+    question = await _load_question_for_actor(session, question_id=question_id, current=current)
+    return QuestionRequestBaselineOut(
+        **questions_service._question_out(question),  # pylint: disable=protected-access
+        content_hash=version_service.current_hash(question),
+    )
 
 
 @router.get(

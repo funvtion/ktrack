@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -32,6 +34,8 @@ from ktrack.db.models import (
     ClassGroup,
     ClassMember,
     ClassTeacher,
+    Course,
+    KnowledgePoint,
     Publication,
     PublicationItem,
     PublicationTarget,
@@ -50,7 +54,7 @@ from ktrack.db.seed import (
 )
 from ktrack.engine.bkt import BKTParams
 from ktrack.engine.tracking import advance_mastery
-from ktrack.services import official_attempts
+from ktrack.services import deepseek, official_attempts
 
 API = "/api/v1"
 STUDENT = {"Authorization": "Bearer student"}
@@ -214,6 +218,269 @@ def _assert_error(response: httpx.Response, status: int, code: str) -> None:
     assert response.json()["error"]["code"] == code
 
 
+async def test_timetable_scope_and_slot_conflicts(m4: M4Fixture) -> None:
+    client = m4.client
+    async with m4.sessions() as session:
+        course = await session.get(Course, COURSE_ID)
+        assert course is not None
+        semester = course.semester
+    room_ids = []
+    for name, group, students in (
+        ("1 班", CLASS_ID, [str(STUDENT_ID)]),
+        ("2 班", m4.second_class_id, []),
+    ):
+        room = await client.post(
+            f"{API}/admin/homerooms", headers=ADMIN, json={"name": name, "semester": semester}
+        )
+        assert room.status_code == 201, room.text
+        room_id = room.json()["id"]
+        room_ids.append(room_id)
+        roster = await client.put(
+            f"{API}/admin/homerooms/{room_id}/roster",
+            headers=ADMIN,
+            json={"class_ids": [str(group)], "student_ids": students},
+        )
+        assert roster.status_code == 204, roster.text
+    first, second = room_ids
+    teacher_ids = [str(TEACHER_ID)]
+    for period in (1, 4):
+        saved = await client.put(
+            f"{API}/admin/homerooms/{first}/timetable/2/{period}",
+            headers=ADMIN,
+            json={"class_id": str(CLASS_ID), "teacher_ids": teacher_ids},
+        )
+        assert saved.status_code == 204, saved.text
+    collision = await client.put(
+        f"{API}/admin/homerooms/{second}/timetable/2/1",
+        headers=ADMIN,
+        json={"class_id": str(m4.second_class_id), "teacher_ids": teacher_ids},
+    )
+    _assert_error(collision, 409, "teacher_conflict")
+    mine = await client.get(f"{API}/homerooms", headers=STUDENT)
+    assert [room["id"] for room in mine.json()] == [first]
+    _assert_error(
+        await client.get(f"{API}/homerooms/{second}/timetable", headers=STUDENT), 403, "forbidden"
+    )
+    teacher = await client.get(f"{API}/teacher/timetable", headers=TEACHER)
+    assert [(row["weekday"], row["period"]) for row in teacher.json()] == [(2, 1), (2, 4)]
+
+
+async def test_assistant_exam_lifetime_and_teacher_scope(
+    m4: M4Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = m4.client
+    first_paper = f"{API}/student/publications/{m4.publication_id}"
+    second_paper = f"{API}/student/publications/{m4.other_publication_id}"
+    state = f"{API}/student/assistant/state"
+    student_ai = f"{API}/student/assistant"
+    teacher_ai = f"{API}/teacher/assistant"
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def provider(task: str, evidence: dict[str, Any]) -> deepseek.AssistantAnswer:
+        sent.append((task, evidence))
+        return deepseek.AssistantAnswer(supported=True, answer="学情建议")
+
+    monkeypatch.setattr(deepseek, "answer", provider)
+    examples = await client.get(f"{student_ai}/examples", headers=STUDENT)
+    candidate = examples.json()[0]["id"]
+    async with m4.sessions() as session:
+        reserved = str(
+            await session.scalar(
+                select(PublicationItem.source_question_id).where(
+                    PublicationItem.id == m4.item_ids[0]
+                )
+            )
+        )
+    assert reserved not in {item["id"] for item in examples.json()}
+    _assert_error(
+        await client.post(
+            student_ai, headers=STUDENT, json={"intent": "example", "item_id": reserved}
+        ),
+        403,
+        "forbidden",
+    )
+    assert (await client.get(first_paper, headers=STUDENT)).status_code == 200
+    assert (await client.get(first_paper, headers=STUDENT)).status_code == 200
+    assert (await client.get(second_paper, headers=STUDENT)).status_code == 200
+    assert (await client.get(state, headers=STUDENT)).json()["blocked"]
+    _assert_error(
+        await client.post(
+            student_ai, headers=STUDENT, json={"intent": "example", "item_id": candidate}
+        ),
+        409,
+        "official_practice_active",
+    )
+    assert not sent
+    await _learning_submission(m4)
+    assert (await client.get(state, headers=STUDENT)).json()["blocked"]
+    teacher_result = await client.post(
+        teacher_ai,
+        headers=TEACHER,
+        json={
+            "class_id": str(CLASS_ID),
+            "student_id": str(STUDENT_ID),
+            "question": "近期学情怎样？",
+        },
+    )
+    assert teacher_result.status_code == 200, teacher_result.text
+    assert sent[-1][1]["正式提交次数"] == 1
+    assert str(STUDENT_ID) not in str(sent[-1])
+    _assert_error(
+        await client.post(
+            teacher_ai,
+            headers=TEACHER,
+            json={
+                "class_id": str(CLASS_ID),
+                "student_id": str(OTHER_STUDENT_ID),
+                "question": "学情怎样？",
+            },
+        ),
+        403,
+        "forbidden",
+    )
+    end = f"{API}/publications/{m4.other_publication_id}/end"
+    _assert_error(await client.post(end, headers=STUDENT), 403, "forbidden")
+    assert (await client.post(end, headers=TEACHER)).status_code == 200
+    assert not (await client.get(state, headers=STUDENT)).json()["blocked"]
+    assert not (await client.get(second_paper, headers=STUDENT)).json()["can_submit"]
+    assert not (await client.get(state, headers=STUDENT)).json()["blocked"]
+    _assert_error(
+        await client.post(
+            f"{API}/attempts",
+            headers=STUDENT,
+            json={
+                "publication_id": str(m4.other_publication_id),
+                "idempotency_key": "closed",
+                "answers": [],
+            },
+        ),
+        409,
+        "publication_ended",
+    )
+    assert (
+        await client.post(student_ai, headers=STUDENT, json={"intent": "mastery"})
+    ).status_code == 200
+
+
+async def test_assistant_examples_choose_one_available_question_per_knowledge_point(
+    m4: M4Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other_course_id, other_class_id = uuid4(), uuid4()
+    math_point_id, biology_point_id = uuid4(), uuid4()
+    math_example_id, biology_example_id, harder_id, later_id = (uuid4() for _ in range(4))
+    async with m4.sessions() as session:
+        session.add(
+            Course(
+                id=other_course_id,
+                code="BIO-EXAMPLES",
+                name="生物",
+                semester="2026 秋季",
+                owner_id=TEACHER_ID,
+            )
+        )
+        await session.flush()
+        session.add(
+            ClassGroup(
+                id=other_class_id, course_id=other_course_id, teacher_id=TEACHER_ID, name="生物班"
+            )
+        )
+        session.add_all(
+            [
+                KnowledgePoint(id=point_id, course_id=course_id, code="EXAMPLE", name="综合应用")
+                for point_id, course_id in (
+                    (math_point_id, COURSE_ID),
+                    (biology_point_id, other_course_id),
+                )
+            ]
+        )
+        await session.flush()
+        session.add(ClassMember(class_id=other_class_id, user_id=STUDENT_ID))
+        for item_id, course_id, point_id, code, difficulty in (
+            (harder_id, COURSE_ID, math_point_id, "EXAMPLE-01", 2),
+            (math_example_id, COURSE_ID, math_point_id, "EXAMPLE-02", 1),
+            (later_id, COURSE_ID, math_point_id, "EXAMPLE-03", 1),
+            (biology_example_id, other_course_id, biology_point_id, "EXAMPLE-01", 1),
+        ):
+            session.add(
+                Question(
+                    id=item_id,
+                    course_id=course_id,
+                    knowledge_point_id=point_id,
+                    created_by=TEACHER_ID,
+                    code=code,
+                    question_type="true_false",
+                    stem=f"代表题验证 {code}",
+                    correct_answer={"answer": True},
+                    difficulty=difficulty,
+                    status="published",
+                )
+            )
+        await session.commit()
+
+    async def provider(_task: str, _evidence: dict[str, Any]) -> deepseek.AssistantAnswer:
+        return deepseek.AssistantAnswer(supported=True, answer="例题讲解")
+
+    monkeypatch.setattr(deepseek, "answer", provider)
+    path = f"{API}/student/assistant"
+    filtered = await m4.client.get(
+        f"{path}/examples", headers=STUDENT, params={"keyword": "综合应用"}
+    )
+    assert filtered.status_code == 200, filtered.text
+    rows = filtered.json()
+    assert len(rows) == 2
+    assert {row["course_id"]: row["id"] for row in rows} == {
+        str(COURSE_ID): str(math_example_id),
+        str(other_course_id): str(biology_example_id),
+    }
+    assert all(row["knowledge_point_name"] == "综合应用" for row in rows)
+    assert (
+        next(row for row in rows if row["id"] == str(biology_example_id))["course_name"] == "生物"
+    )
+    for question_id, expected_status in ((math_example_id, 200), (harder_id, 403), (later_id, 403)):
+        reply = await m4.client.post(
+            path, headers=STUDENT, json={"intent": "example", "item_id": str(question_id)}
+        )
+        assert reply.status_code == expected_status, reply.text
+
+
+async def test_assistant_discards_response_when_exam_started_while_waiting(
+    m4: M4Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def provider(_task: str, _evidence: dict[str, Any]) -> deepseek.AssistantAnswer:
+        started.set()
+        await proceed.wait()
+        return deepseek.AssistantAnswer(supported=True, answer="不可返回的回答")
+
+    monkeypatch.setattr(deepseek, "answer", provider)
+    await _learning_submission(m4)
+    reply = asyncio.create_task(
+        m4.client.post(
+            f"{API}/student/assistant",
+            headers=STUDENT,
+            json={"intent": "review"},
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        entered = await m4.client.get(
+            f"{API}/student/publications/{m4.other_publication_id}", headers=STUDENT
+        )
+        assert entered.status_code == 200, entered.text
+        ended = await m4.client.post(
+            f"{API}/publications/{m4.other_publication_id}/end", headers=ADMIN
+        )
+        assert ended.status_code == 200, ended.text
+    finally:
+        proceed.set()
+        response = await reply
+    _assert_error(response, 409, "official_practice_active")
+
+
 async def _learning_submission(m4: M4Fixture) -> dict:
     response = await m4.client.post(
         f"{API}/attempts",
@@ -303,6 +570,36 @@ async def test_m5_official_wrong_book_retry_and_tracing(m4: M4Fixture) -> None:
         assert await session.scalar(select(OfficialWrongQuestion.status)) == "corrected"
         assert await session.scalar(select(func.count()).select_from(WrongQuestionRetry)) == 1
         assert await session.scalar(select(func.count()).select_from(OfficialAttempt)) == 1
+
+
+async def test_class_detail_reads_are_scoped_to_current_teaching_grants(m4: M4Fixture) -> None:
+    await _learning_submission(m4)
+    base = f"{API}/classes/{CLASS_ID}"
+    roster = await m4.client.get(f"{base}/members", headers=TEACHER)
+    assert roster.status_code == 200, roster.text
+    member = next(row for row in roster.json() if row["user_id"] == str(STUDENT_ID))
+    table = await m4.client.get(f"{base}/mastery-table", headers=TEACHER)
+    assert table.status_code == 200, table.text
+    probabilities = [
+        row["mastery"]
+        for row in table.json()["cells"]
+        if row["student_id"] == str(STUDENT_ID) and row["mastery"] is not None
+    ]
+    assert probabilities
+    assert member["avg_mastery"] == pytest.approx(sum(probabilities) / len(probabilities))
+    async with m4.sessions() as session:
+        await session.execute(
+            delete(ClassTeacher).where(
+                ClassTeacher.class_id == m4.second_class_id, ClassTeacher.teacher_id == TEACHER_ID
+            )
+        )
+        await session.commit()
+    for endpoint in ("members", "invite-codes"):
+        other_class = f"{API}/classes/{m4.second_class_id}/{endpoint}"
+        assert (await m4.client.get(other_class, headers=TEACHER)).status_code == 403
+        assert (await m4.client.get(other_class, headers=ADMIN)).status_code == 200
+        assert (await m4.client.get(f"{base}/{endpoint}", headers=STUDENT)).status_code == 403
+        assert (await m4.client.get(f"{base}/{endpoint}", headers=TEACHER)).status_code == 200
 
 
 async def test_m6_class_analytics_and_csv_archive_round_trip(m4: M4Fixture) -> None:

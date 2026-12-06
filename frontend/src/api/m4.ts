@@ -16,6 +16,7 @@ import type {
   PublicationResults,
   PublicationSummary,
   QuestionApproveResult,
+  QuestionRequestBaseline,
   QuestionRequestCreateResult,
   QuestionRequestDetail,
   QuestionRequestPayload,
@@ -58,6 +59,8 @@ export const questionRequestApi = {
   detail: (id: string) => get<QuestionRequestDetail>(`/question-requests/${id}`),
   create: (payload: QuestionRequestPayload) =>
     post<QuestionRequestCreateResult>('/question-requests', payload),
+  baseline: (questionId: string) =>
+    get<QuestionRequestBaseline>(`/questions/${questionId}/request-baseline`),
   approve: (id: string) => post<QuestionApproveResult>(`/question-requests/${id}/approve`),
   reject: (id: string, reason: string) =>
     post<QuestionRequestDetail>(`/question-requests/${id}/reject`, { reason }),
@@ -88,6 +91,7 @@ export const publicationApi = {
   list: (query: PublicationQuery) =>
     get<M4Page<PublicationSummary>>('/publications', { ...query }),
   detail: (id: string) => get<PublicationDetail>(`/publications/${id}`),
+  end: (id: string) => post<{ ended_at: string }>(`/publications/${id}/end`),
   results: (id: string, classId: string, page = 1, pageSize = 20) =>
     get<PublicationResults>(`/publications/${id}/results`, {
       class_id: classId,
@@ -97,10 +101,11 @@ export const publicationApi = {
 }
 
 export const studentPublicationApi = {
-  list: (page = 1, pageSize = 20, signal?: AbortSignal) =>
+  list: (page = 1, pageSize = 20, signal?: AbortSignal, courseId?: string) =>
     get<M4Page<StudentPublicationSummary>>('/student/publications', {
       page,
       page_size: pageSize,
+      course_id: courseId,
     }, signal),
   detail: (id: string) => get<StudentPublicationDetail>(`/student/publications/${id}`),
 }
@@ -108,10 +113,11 @@ export const studentPublicationApi = {
 export const officialAttemptApi = {
   submit: (payload: AttemptSubmitPayload) => post<OfficialAttemptResult>('/attempts', payload),
   result: (attemptId: string) => get<OfficialAttemptResult>(`/attempts/${attemptId}`),
-  history: (studentId: string, page = 1, pageSize = 20) =>
+  history: (studentId: string, page = 1, pageSize = 20, courseId?: string) =>
     get<M4Page<OfficialAttemptHistoryItem>>(`/students/${studentId}/attempts`, {
       page,
       page_size: pageSize,
+      course_id: courseId,
     }),
 }
 

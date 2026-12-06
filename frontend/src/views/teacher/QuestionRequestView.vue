@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   courseApi,
+  isMockMode,
   questionApi,
   questionRequestApi,
   type Course,
   type KnowledgeNode,
+  type QuestionRequestBaseline,
   type QuestionRequestSummary,
   type QuestionType,
 } from '@/api'
@@ -30,8 +33,10 @@ const QUESTION_TYPES: { label: string; value: QuestionType }[] = [
   { label: '填空', value: 'fill_blank' },
 ]
 
-const courses = ref<Course[]>([])
+const route = useRoute()
+const courses = ref<Pick<Course, 'id' | 'code' | 'name'>[]>([])
 const courseId = ref('')
+const loadingCourses = ref(true)
 const status = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -47,11 +52,13 @@ const detail = ref<Record<string, unknown> | null>(null)
 const createVisible = ref(false)
 const importVisible = ref(false)
 const submitting = ref(false)
+const target = ref<QuestionRequestBaseline | null>(null)
+const targetLoading = ref(false)
+const targetError = ref('')
+let targetGeneration = 0
 const form = reactive({
   request_type: 'create' as 'create' | 'update' | 'delete' | 'set_status' | 'import_batch',
   target_question_id: '',
-  base_version_no: undefined as number | undefined,
-  base_content_hash: '',
   code: '',
   question_type: 'single_choice' as QuestionType,
   stem: '',
@@ -65,20 +72,14 @@ const form = reactive({
 
 const targetOptions = ref<{ id: string; label: string }[]>([])
 const knowledgeOptions = ref<{ id: string; label: string }[]>([])
+const requiresTarget = computed(() => ['update', 'delete', 'set_status'].includes(form.request_type))
 
 const canSubmit = computed(() => {
   if (!courseId.value) return false
-  if (form.request_type === 'delete' || form.request_type === 'set_status') {
-    return Boolean(form.target_question_id) &&
-      (Boolean(form.base_version_no) || Boolean(form.base_content_hash.trim()))
-  }
+  if (requiresTarget.value && (targetLoading.value || !target.value || target.value.id !== form.target_question_id)) return false
+  if (form.request_type === 'delete' || form.request_type === 'set_status') return true
   if (form.request_type === 'import_batch') return Boolean(form.rowsText.trim())
-  if (!form.code.trim() || !form.stem.trim() || !form.knowledge_point_id) return false
-  if (form.request_type === 'update') {
-    return Boolean(form.target_question_id) &&
-      (Boolean(form.base_version_no) || Boolean(form.base_content_hash.trim()))
-  }
-  return true
+  return Boolean(form.code.trim() && form.stem.trim() && form.knowledge_point_id)
 })
 
 function showError(err: unknown, fallback: string): void {
@@ -103,35 +104,44 @@ function flattenTree(nodes: KnowledgeNode[], depth = 0): { id: string; label: st
 }
 
 async function loadCourses(): Promise<void> {
+  loadingCourses.value = true
+  error.value = ''
   try {
-    const pageData = await courseApi.list({ page: 1, page_size: 100 })
-    courses.value = pageData.items
-    if (!courseId.value) courseId.value = pageData.items[0]?.id ?? ''
+    courses.value = isMockMode
+      ? (await courseApi.list({ page: 1, page_size: 100 })).items
+      : (await courseApi.teaching()).map(({ course_id, code, name }) => ({ id: course_id, code, name }))
+    const requested = courses.value.find((course) => course.id === route.query.course_id)
+    courseId.value = requested?.id ?? courses.value[0]?.id ?? ''
+    if (requested && typeof route.query.question_id === 'string') {
+      await openUpdate(route.query.question_id)
+    } else if (!requested && typeof route.query.question_id === 'string') {
+      ElMessage.warning('仅能申请修改自己实际授课课程的题目')
+    }
   } catch (err) {
-    showError(err, '课程加载失败')
+    error.value = err instanceof Error ? err.message : '授课课程加载失败'
+  } finally {
+    loadingCourses.value = false
   }
 }
 
 async function loadCourseOptions(): Promise<void> {
-  if (!courseId.value) {
-    targetOptions.value = []
-    knowledgeOptions.value = []
-    return
-  }
+  const currentCourse = courseId.value
+  targetOptions.value = []
+  knowledgeOptions.value = []
+  if (!currentCourse) return
   try {
     const [tree, questions] = await Promise.all([
-      courseApi.tree(courseId.value),
-      questionApi.list({ course_id: courseId.value, page_size: 100 }),
+      courseApi.tree(currentCourse),
+      questionApi.list({ course_id: currentCourse, page_size: 100 }),
     ])
+    if (currentCourse !== courseId.value) return
     knowledgeOptions.value = flattenTree(tree.nodes)
     targetOptions.value = questions.items.map((question) => ({
       id: question.id,
       label: `${question.code} · ${question.stem.slice(0, 24)}`,
     }))
   } catch (err) {
-    targetOptions.value = []
-    knowledgeOptions.value = []
-    showError(err, '课程选项加载失败')
+    if (currentCourse === courseId.value) showError(err, '课程选项加载失败')
   }
 }
 
@@ -169,10 +179,12 @@ async function openDetail(row: QuestionRequestSummary): Promise<void> {
 }
 
 function resetForm(): void {
+  targetGeneration += 1
+  target.value = null
+  targetLoading.value = false
+  targetError.value = ''
   form.request_type = 'create'
   form.target_question_id = ''
-  form.base_version_no = undefined
-  form.base_content_hash = ''
   form.code = ''
   form.question_type = 'single_choice'
   form.stem = ''
@@ -190,6 +202,49 @@ function openCreate(): void {
   void loadCourseOptions()
 }
 
+async function openUpdate(questionId: string): Promise<void> {
+  resetForm()
+  form.request_type = 'update'
+  createVisible.value = true
+  const currentCourse = courseId.value
+  await loadCourseOptions()
+  if (!createVisible.value || currentCourse !== courseId.value || form.request_type !== 'update') return
+  form.target_question_id = questionId
+  await loadTarget()
+}
+
+async function loadTarget(): Promise<void> {
+  const generation = ++targetGeneration
+  const id = form.target_question_id
+  target.value = null
+  targetError.value = ''
+  targetLoading.value = Boolean(id)
+  if (!id) return
+  try {
+    const question = await questionRequestApi.baseline(id)
+    if (generation !== targetGeneration) return
+    if (question.course_id !== courseId.value) throw new Error('目标题目不属于所选课程')
+    if (!targetOptions.value.some((item) => item.id === id)) {
+      targetOptions.value.unshift({ id, label: `${question.code} · ${question.stem.slice(0, 24)}` })
+    }
+    form.code = question.code
+    form.question_type = question.question_type
+    form.stem = question.stem
+    form.difficulty = question.difficulty
+    form.knowledge_point_id = question.knowledge_point_id
+    form.optionsText = question.options?.choices?.join('\n') ?? ''
+    form.answerText = JSON.stringify(question.correct_answer, null, 2)
+    target.value = question
+  } catch (err) {
+    if (generation === targetGeneration) {
+      const m2 = m2ErrorOf(err)
+      targetError.value = m2 ? m2ErrorMessage(m2) : err instanceof Error ? err.message : '目标题目加载失败'
+    }
+  } finally {
+    if (generation === targetGeneration) targetLoading.value = false
+  }
+}
+
 function parseOptions(): { choices: string[] } | null {
   const lines = form.optionsText
     .split('\n')
@@ -199,11 +254,15 @@ function parseOptions(): { choices: string[] } | null {
 }
 
 function buildPayload(): Record<string, unknown> {
+  const original = form.request_type === 'update' ? target.value : null
+  const options = original && (original.options?.choices?.join('\n') ?? '') === form.optionsText
+    ? original.options
+    : parseOptions()
   return {
     code: form.code.trim(),
     question_type: form.question_type,
     stem: form.stem.trim(),
-    options: parseOptions(),
+    options,
     correct_answer: JSON.parse(form.answerText) as Record<string, unknown>,
     difficulty: form.difficulty,
     knowledge_point_id: form.knowledge_point_id,
@@ -236,9 +295,8 @@ async function submit(): Promise<void> {
       const base = {
         course_id: courseId.value,
         request_type: form.request_type,
-        target_question_id: form.target_question_id || undefined,
-        base_version_no: form.base_version_no || undefined,
-        base_content_hash: form.base_content_hash.trim() || undefined,
+        target_question_id: requiresTarget.value ? target.value?.id : undefined,
+        base_content_hash: requiresTarget.value ? target.value?.content_hash : undefined,
       }
       let payload: Record<string, unknown> = {}
       if (form.request_type === 'create' || form.request_type === 'update') {
@@ -282,13 +340,15 @@ async function withdraw(row: QuestionRequestSummary): Promise<void> {
 watch(courseId, () => {
   page.value = 1
   void load()
-  if (createVisible.value) void loadCourseOptions()
-})
+  if (createVisible.value) {
+    const requestType = form.request_type
+    resetForm()
+    form.request_type = requestType
+    void loadCourseOptions()
+  }
+}, { flush: 'sync' })
 
-onMounted(async () => {
-  await loadCourses()
-  await load()
-})
+onMounted(loadCourses)
 </script>
 
 <template>
@@ -296,7 +356,7 @@ onMounted(async () => {
     <PageHeader title="题目申请" subtitle="教师对正式题库的新增、修改、删除、发布/停用均需提交申请，由管理员审核；管理员仍可直接维护正式题库。">
       <template #actions>
         <el-button :disabled="!courseId" @click="importVisible = true">CSV 导入申请</el-button>
-        <el-button type="primary" @click="openCreate">提交申请</el-button>
+        <el-button type="primary" :disabled="!courseId" @click="openCreate">提交申请</el-button>
       </template>
     </PageHeader>
 
@@ -314,7 +374,7 @@ onMounted(async () => {
       <span class="kt-muted toolbar__count">共 {{ total }} 条</span>
     </div>
 
-    <AsyncState :loading="loading" :error="error" :empty="!rows.length && !loading" empty-text="还没有申请" @retry="load">
+    <AsyncState :loading="loading || loadingCourses" :error="error" :empty="!rows.length" :empty-text="courseId ? '还没有申请' : '当前没有可提交题目申请的授课课程'" @retry="courseId ? load() : loadCourses()">
       <el-table :data="rows" stripe>
         <el-table-column label="类型" width="120">
           <template #default="{ row }">{{ REQUEST_TYPE_LABEL[row.request_type] ?? row.request_type }}</template>
@@ -360,7 +420,7 @@ onMounted(async () => {
 
     <QuestionCsvImportDialog v-model="importVisible" :course-id="courseId" request-only @completed="load" />
 
-    <el-dialog v-model="createVisible" title="提交题目申请" width="720px" destroy-on-close>
+    <el-dialog v-model="createVisible" :title="form.request_type === 'update' ? '申请修改题目' : '提交题目申请'" width="720px" destroy-on-close>
       <el-form label-width="110px">
         <el-form-item label="课程">
           <el-select v-model="courseId" class="full" filterable>
@@ -372,19 +432,15 @@ onMounted(async () => {
             <el-option v-for="(label, value) in REQUEST_TYPE_LABEL" :key="value" :label="value === 'import_batch' ? '批量导入 JSON' : label" :value="value" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="form.request_type !== 'create' && form.request_type !== 'import_batch'" label="目标题目">
-          <el-select v-model="form.target_question_id" class="full" filterable>
+        <el-form-item v-if="requiresTarget" label="目标题目">
+          <el-select v-model="form.target_question_id" :loading="targetLoading" class="full" filterable @change="loadTarget">
             <el-option v-for="item in targetOptions" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
         </el-form-item>
-        <template v-if="form.request_type === 'update' || form.request_type === 'delete' || form.request_type === 'set_status'">
-          <el-form-item label="基准版本号">
-            <el-input-number v-model="form.base_version_no" :min="1" />
-          </el-form-item>
-          <el-form-item label="或基准摘要">
-            <el-input v-model="form.base_content_hash" placeholder="版本号与摘要二选一；历史题用内容摘要" />
-          </el-form-item>
-        </template>
+        <el-form-item v-if="requiresTarget && targetError">
+          <span>{{ targetError }}</span>
+          <el-button text type="primary" @click="loadTarget">重试</el-button>
+        </el-form-item>
         <el-form-item v-if="form.request_type === 'set_status'" label="目标状态">
           <el-select v-model="form.statusValue" class="full">
             <el-option label="发布" value="published" />
@@ -392,9 +448,9 @@ onMounted(async () => {
             <el-option label="草稿" value="draft" />
           </el-select>
         </el-form-item>
-        <template v-if="form.request_type === 'create' || form.request_type === 'update'">
+        <template v-if="form.request_type === 'create' || (form.request_type === 'update' && target)">
           <el-form-item label="题目编码">
-            <el-input v-model="form.code" placeholder="ALG-101" />
+            <el-input v-model="form.code" :readonly="form.request_type === 'update'" placeholder="ALG-101" />
           </el-form-item>
           <el-form-item label="题型">
             <el-select v-model="form.question_type" class="full">
@@ -426,7 +482,7 @@ onMounted(async () => {
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">提交申请</el-button>
+        <el-button type="primary" :loading="submitting" :disabled="!canSubmit" @click="submit">提交申请</el-button>
       </template>
     </el-dialog>
   </div>

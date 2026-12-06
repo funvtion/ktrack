@@ -2,13 +2,33 @@
 
 山东大学 软件工程 课程设计。后端 **FastAPI + PostgreSQL + Redis**，前端 **Vue 3 + Vite**，
 AI 内核是 **BKT（贝叶斯知识追踪）**——一个有闭式更新式的概率模型，不需要训练、不需要 GPU、
-不需要外网。解析文本层默认走模板，架构预留 LLM 接入点（未接入真实大模型，见 `models/README.md`）。
+不需要外网。错题解析默认走本地模板，教师和学生可另行启用 DeepSeek 学习助手。
 
 仓库：<https://cnb.cool/sdu-ktrack/ktrack>
 
 Windows 本机演示可先阅读 [启动诊断与扩展演示数据手册](docs/demo-runbook-20261124.md)：
 包含一键启动/停止、旧容器端口冲突处理，以及可选的 10 知识点、50 题、15 名虚构学生初始化。
 管理员真实功能见 [基础管理包说明](docs/admin-basic-management-20261124.md)。
+
+### 课表和学习助手
+
+升级数据库后，使用真实后端模式登录（开发环境可从 `/login?mock=0` 打开）。
+管理员在「课表管理」创建行政班、关联同学期的课程班并维护学生名单，再点击表格节次排课。
+教师可查看自己的授课节次和任教班级的周课表，学生可查看自己行政班的周课表。
+
+如果已初始化六个演示课程班，可在仓库根目录运行下面的命令，为两个行政班填入示例课表。
+脚本只写入本地 `ktrack_classroom_demo`，已排节次会保留。
+
+```powershell
+uv run --no-sync python -m alembic -c backend/alembic.ini upgrade head
+$env:PYTHONPATH = 'backend/src'
+uv run --no-sync python backend/scripts/seed_demo_timetable.py
+```
+
+在后端 `.env` 里设置 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`，再重启后端以启用学习助手。
+开启正式试卷后，服务端会暂停该学生账号的 AI 功能。退出页面、刷新和断线会保留作答状态。
+交卷后解除该试卷的限制。管理员或任教全部目标班的教师可在「发布管理 → 详情」结束作答，
+结束后学生无法再提交该试卷，已提交成绩仍可查看。
 
 ## 5 分钟跑起来
 
@@ -19,7 +39,7 @@ Windows 本机演示可先阅读 [启动诊断与扩展演示数据手册](docs/
 下面每条命令都自带跨平台等价写法，**不依赖 make**（Windows 上 make 不是自带命令）。
 
 ```bash
-git clone https://cnb.cool/sdu-ktrack/ktrack && cd ktrack
+git clone https://github.com/funvtion/ktrack.git && cd ktrack
 
 # compose 的 api 服务声明了 env_file: .env，这个文件必须存在（内容全默认值，不含任何密钥）
 copy .env.example .env        # Linux/macOS 用 cp

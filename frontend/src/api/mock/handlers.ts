@@ -1545,8 +1545,11 @@ route('GET', '/attempts/:id', (ctx) => {
 
 route('GET', '/students/:id/attempts', (ctx) => {
   requireUser(ctx)
+  const courseId = ctx.query.course_id
   const rows = db.attempts
-    .filter((attempt) => attempt.user_id === ctx.params.id)
+    .filter((attempt) => attempt.user_id === ctx.params.id && (
+      !courseId || db.tests.some((test) => test.id === attempt.test_id && test.course_id === courseId)
+    ))
     .sort((a, b) => b.submitted_at.localeCompare(a.submitted_at))
   return paginate(rows, ctx.query)
 })
@@ -1731,7 +1734,10 @@ route('POST', '/wrong-questions/:id/retry', (ctx) => {
 
 route('GET', '/students/:id/error-stats', (ctx) => {
   requireUser(ctx)
-  const rows = db.wrongQuestions.filter((row) => row.user_id === ctx.params.id)
+  const courseId = ctx.query.course_id
+  const rows = db.wrongQuestions.filter((row) => row.user_id === ctx.params.id && (
+    !courseId || db.questionById(row.question_id)?.course_id === courseId
+  ))
   const total = rows.length
   const causes: CauseCode[] = ['unmastered', 'prerequisite_gap', 'slip', 'lucky_guess', 'trap']
   const stats: ErrorStats = {
@@ -1796,8 +1802,11 @@ route('GET', '/students/:id/learning-curve', (ctx) => {
   const user = db.userById(ctx.params.id)
   if (!user) throw new MockError(404, '学生不存在')
   const days = num(ctx.query.days, 30)
+  const courseId = ctx.query.course_id
   const rows = db.mastery[user.id] ?? {}
-  const knowledgeIds = Object.keys(rows)
+  const knowledgeIds = Object.keys(rows).filter((id) => !courseId || db.knowledgePoints.some(
+    (point) => point.id === id && point.course_id === courseId,
+  ))
   const byKnowledge = knowledgeIds.map((knowledgeId) => ({
     knowledge_id: knowledgeId,
     knowledge_name: kpName(knowledgeId),

@@ -15,6 +15,7 @@ const members = ref<ClassMember[]>([])
 const invites = ref<InviteCode[]>([])
 const detailLoading = ref(false)
 const detailError = ref('')
+let detailRequest = 0
 
 const selected = computed(() => classes.value.find((cls) => cls.id === selectedId.value) ?? null)
 
@@ -37,8 +38,10 @@ async function loadClasses(): Promise<void> {
     ])
     classes.value = classList
     courses.value = coursePage.items
-    if (!selectedId.value && classList.length) selectedId.value = classList[0].id
-    if (selectedId.value) await loadDetail()
+    if (!classList.some((group) => group.id === selectedId.value)) {
+      selectedId.value = classList[0]?.id ?? ''
+    }
+    await loadDetail()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '班级加载失败'
   } finally {
@@ -47,20 +50,25 @@ async function loadClasses(): Promise<void> {
 }
 
 async function loadDetail(): Promise<void> {
-  if (!selectedId.value) return
+  const request = ++detailRequest
+  const classId = selectedId.value
+  if (!classId) return
   detailLoading.value = true
   detailError.value = ''
   try {
     const [memberList, inviteList] = await Promise.all([
-      classApi.members(selectedId.value),
-      classApi.inviteCodes(selectedId.value),
+      classApi.members(classId),
+      classApi.inviteCodes(classId),
     ])
+    if (request !== detailRequest) return
     members.value = memberList
     invites.value = inviteList
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : '班级详情加载失败'
+    if (request === detailRequest) {
+      detailError.value = err instanceof Error ? err.message : '班级详情加载失败'
+    }
   } finally {
-    detailLoading.value = false
+    if (request === detailRequest) detailLoading.value = false
   }
 }
 
@@ -78,9 +86,8 @@ async function submitCreate(): Promise<void> {
     ElMessage.success(`班级「${created.name}」已创建，并生成邀请码`)
     createVisible.value = false
     createForm.name = ''
-    await loadClasses()
     selectedId.value = created.id
-    await loadDetail()
+    await loadClasses()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '创建失败')
   } finally {
@@ -89,12 +96,12 @@ async function submitCreate(): Promise<void> {
 }
 
 async function createInvite(): Promise<void> {
-  if (!selected.value) return
+  const classId = selectedId.value
+  if (!classId) return
   try {
-    const invite = await classApi.createInvite(selected.value.id)
-    invites.value.unshift(invite)
+    const invite = await classApi.createInvite(classId)
     ElMessage.success(`新邀请码：${invite.code}`)
-    await loadClasses()
+    if (selectedId.value === classId) await loadDetail()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '生成失败')
   }
@@ -111,17 +118,18 @@ async function revoke(invite: InviteCode): Promise<void> {
   }
   try {
     await classApi.revokeInvite(invite.code)
-    invite.is_active = false
     ElMessage.success('邀请码已撤销')
+    if (selectedId.value === invite.class_id) await loadDetail()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '撤销失败')
   }
 }
 
 async function removeMember(member: ClassMember): Promise<void> {
-  if (!selected.value) return
+  const group = selected.value
+  if (!group) return
   try {
-    await ElMessageBox.confirm(`将「${member.display_name}」移出「${selected.value.name}」？`, '移除成员', {
+    await ElMessageBox.confirm(`将「${member.display_name}」移出「${group.name}」？`, '移除成员', {
       type: 'warning',
       confirmButtonText: '移除',
     })
@@ -129,13 +137,17 @@ async function removeMember(member: ClassMember): Promise<void> {
     return
   }
   try {
-    await classApi.removeMember(selected.value.id, member.user_id)
-    members.value = members.value.filter((row) => row.user_id !== member.user_id)
+    await classApi.removeMember(group.id, member.user_id)
     ElMessage.success('已移除')
     await loadClasses()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '移除失败')
   }
+}
+
+function inviteStatus(invite: InviteCode): '已撤销' | '已过期' | '有效' {
+  if (!invite.is_active) return '已撤销'
+  return Date.parse(invite.expires_at) <= Date.now() ? '已过期' : '有效'
 }
 
 async function copyCode(code: string): Promise<void> {
@@ -152,7 +164,7 @@ onMounted(loadClasses)
 
 <template>
   <div class="kt-page">
-    <PageHeader title="班级与邀请码" subtitle="教师建班后生成六位邀请码，学生凭码加入；邀请码可撤销、可设置过期。">
+    <PageHeader title="班级与邀请码" subtitle="管理课程班名册和六位邀请码。">
       <template #actions>
         <el-button type="primary" @click="createVisible = true">
           <el-icon><Plus /></el-icon>新建班级
@@ -198,17 +210,18 @@ onMounted(loadClasses)
                 <div class="kt-card kt-card--pad">
                   <div class="kt-section-title">邀请码</div>
                   <p class="kt-muted hint">把邀请码发给学生，学生在本人的「课程与知识点」页加入。</p>
+                  <el-empty v-if="!invites.length" description="暂无邀请码" :image-size="70" />
                   <div class="invite-list">
-                    <div v-for="invite in invites" :key="invite.code" class="invite" :class="{ 'is-off': !invite.is_active }">
+                    <div v-for="invite in invites" :key="invite.code" class="invite" :class="{ 'is-off': inviteStatus(invite) !== '有效' }">
                       <div class="invite__code kt-mono">{{ invite.code }}</div>
                       <div class="invite__meta">
-                        <el-tag size="small" :type="invite.is_active ? 'success' : 'info'">
-                          {{ invite.is_active ? '有效' : '已撤销' }}
+                        <el-tag size="small" :type="inviteStatus(invite) === '有效' ? 'success' : 'info'">
+                          {{ inviteStatus(invite) }}
                         </el-tag>
                         <span class="kt-muted">到期 {{ formatDate(invite.expires_at) }}</span>
                       </div>
                       <div class="invite__actions">
-                        <el-button size="small" text type="primary" :disabled="!invite.is_active" @click="copyCode(invite.code)">
+                        <el-button size="small" text type="primary" :disabled="inviteStatus(invite) !== '有效'" @click="copyCode(invite.code)">
                           复制
                         </el-button>
                         <el-button size="small" text type="danger" :disabled="!invite.is_active" @click="revoke(invite)">
@@ -244,13 +257,6 @@ onMounted(loadClasses)
                 </div>
               </div>
 
-              <div class="kt-card kt-card--pad">
-                <div class="kt-section-title">邀请码使用说明</div>
-                <el-alert type="info" :closable="false" show-icon title="六位邀请码由后端唯一生成">
-                  学生会话中记录班级关系；重复加入返回 409，过期返回 410，撤销后无法再使用。
-                  演示班级的固定邀请码是 <span class="kt-mono">KT2026</span>。
-                </el-alert>
-              </div>
             </template>
           </AsyncState>
         </section>

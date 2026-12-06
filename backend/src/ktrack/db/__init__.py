@@ -8,6 +8,7 @@ from .m4_models import (
     OfficialAttempt,
     OfficialAttemptItem,
     OfficialMasterySnapshot,
+    OfficialPracticeSession,
 )
 from .models import (
     Attempt,
@@ -28,6 +29,13 @@ from .models import (
     UserRole,
     WrongQuestion,
 )
+from .timetable_models import (
+    Homeroom,
+    HomeroomCourse,
+    HomeroomMember,
+    TimetableLesson,
+    TimetableTeacher,
+)
 
 __all__ = [
     "Attempt",
@@ -39,6 +47,9 @@ __all__ = [
     "ClassMember",
     "Course",
     "ExplanationCache",
+    "Homeroom",
+    "HomeroomCourse",
+    "HomeroomMember",
     "InviteCode",
     "KnowledgePoint",
     "KnowledgePointPrerequisite",
@@ -47,11 +58,14 @@ __all__ = [
     "OfficialAttempt",
     "OfficialAttemptItem",
     "OfficialMasterySnapshot",
+    "OfficialPracticeSession",
     "OfficialWrongQuestion",
     "Question",
     "Recommendation",
     "Test",
     "TestQuestion",
+    "TimetableLesson",
+    "TimetableTeacher",
     "User",
     "UserRole",
     "WrongQuestion",

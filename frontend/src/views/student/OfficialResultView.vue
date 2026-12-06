@@ -19,6 +19,18 @@ function statusTag(status: string): 'success' | 'info' | 'danger' {
   return status === 'correct' ? 'success' : status === 'unanswered' ? 'info' : 'danger'
 }
 
+function formatAnswer(answer: Record<string, unknown> | null | undefined, empty: string): string {
+  if (!answer) return empty
+  if (typeof answer.text === 'string') return answer.text.trim() ? answer.text : empty
+  if (typeof answer.choice === 'string') return answer.choice || empty
+  if (Array.isArray(answer.choices)) {
+    const choices = answer.choices.filter((choice) => typeof choice === 'string' && choice.trim())
+    return choices.join('、') || empty
+  }
+  if (typeof answer.answer === 'boolean') return answer.answer ? '正确' : '错误'
+  return empty
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
@@ -64,10 +76,10 @@ onMounted(load)
             <p v-if="item.stem" class="question__stem">{{ item.stem }}</p>
             <el-descriptions :column="1" border size="small">
               <el-descriptions-item label="你的答案">
-                <span class="kt-mono">{{ item.answer ? JSON.stringify(item.answer) : '未作答' }}</span>
+                <span class="question__answer">{{ formatAnswer(item.answer, '未作答') }}</span>
               </el-descriptions-item>
               <el-descriptions-item label="标准答案">
-                <span class="kt-mono">{{ JSON.stringify(item.correct_answer ?? {}) }}</span>
+                <span class="question__answer">{{ formatAnswer(item.correct_answer, '—') }}</span>
               </el-descriptions-item>
               <el-descriptions-item label="解析">
                 {{ item.explanation || '暂无解析' }}
@@ -133,5 +145,9 @@ onMounted(load)
   font-size: 14px;
   line-height: 1.8;
   white-space: pre-wrap;
+}
+.question__answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

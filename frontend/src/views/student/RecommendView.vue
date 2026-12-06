@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { learningApi, type RecommendItem } from '@/api'
+import { isMockMode, learningApi, type RecommendItem } from '@/api'
 import { causeLabel } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
 import MasteryTag from '@/components/MasteryTag.vue'
@@ -58,8 +58,10 @@ function ignoreKnowledge(item: RecommendItem): void {
   ElMessage.info(`已忽略「${item.knowledge_name}」，本次会话不再推荐`)
 }
 
-function goPractice(courseId: string): void {
-  void router.push(`/courses/${courseId}`)
+function openCoursePapers(courseId: string): void {
+  void router.push(isMockMode
+    ? { name: 'course-detail', params: { id: courseId } }
+    : { name: 'student-publications', query: { course_id: courseId } })
 }
 
 onMounted(load)
@@ -121,8 +123,8 @@ onMounted(load)
 
           <div class="rec-card__foot">
             <el-button text type="info" size="small" @click="ignoreKnowledge(item)">忽略该知识点</el-button>
-            <el-button type="primary" size="small" @click="goPractice(item.question.course_id)">
-              去课程练习
+            <el-button type="primary" size="small" @click="openCoursePapers(item.question.course_id)">
+              查看课程试卷
             </el-button>
           </div>
         </article>
@@ -130,7 +132,7 @@ onMounted(load)
     </AsyncState>
 
     <p class="recommend-note kt-muted">
-      推荐用于选择下一道练习题，课程内的正式作答以已发布试卷为单位。
+      推荐卡片提供题面和练习建议。正式作答请从课程试卷中选择教师已发布的整卷。
     </p>
   </div>
 </template>

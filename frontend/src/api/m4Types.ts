@@ -14,6 +14,12 @@ export interface QuestionRequestDraft {
   knowledge_point_id: string
 }
 
+export interface QuestionRequestBaseline extends QuestionRequestDraft {
+  id: string
+  course_id: string
+  content_hash: string
+}
+
 export interface QuestionRequestCreate {
   course_id: string
   request_type: 'create' | 'update' | 'delete' | 'set_status'
@@ -248,6 +254,7 @@ export interface PublicationCreated {
 }
 
 export interface PublicationSummary {
+  ended_at?: string | null
   id: string
   course_id?: string
   title: string
@@ -271,6 +278,7 @@ export interface PublicationDetailItem {
 }
 
 export interface PublicationDetail extends PublicationSummary {
+  can_end?: boolean
   publisher: { id: string; display_name: string }
   grading_version: string
   targets: PublicationTarget[]
@@ -278,6 +286,7 @@ export interface PublicationDetail extends PublicationSummary {
 }
 
 export interface StudentPublicationSummary {
+  ended_at?: string | null
   publication_id: string
   title: string
   course_id: string

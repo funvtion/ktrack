@@ -62,6 +62,18 @@ const routes: RouteRecordRaw[] = [
       },
       // ---------------- 学生 ----------------
       {
+        path: 'class-timetable',
+        name: 'class-timetable',
+        component: () => import('@/views/common/TimetableView.vue'),
+        meta: { title: '班级课表', roles: ['student', 'teacher'] },
+      },
+      {
+        path: 'student/assistant',
+        name: 'student-assistant',
+        component: () => import('@/views/common/StudyAssistantView.vue'),
+        meta: { title: '学习助手', roles: ['student'] },
+      },
+      {
         path: 'practice/:testId',
         name: 'practice',
         component: () => import('@/views/student/PracticeView.vue'),
@@ -123,6 +135,18 @@ const routes: RouteRecordRaw[] = [
       },
       // ---------------- 教师 ----------------
       {
+        path: 'teach/timetable',
+        name: 'teacher-timetable',
+        component: () => import('@/views/common/TimetableView.vue'),
+        meta: { title: '教师课表', roles: ['teacher'] },
+      },
+      {
+        path: 'teach/assistant',
+        name: 'teacher-assistant',
+        component: () => import('@/views/common/StudyAssistantView.vue'),
+        meta: { title: '教学助手', roles: ['teacher'] },
+      },
+      {
         path: 'teach/classes',
         name: 'teach-classes',
         component: () => import('@/views/teacher/ClassManageView.vue'),
@@ -183,6 +207,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '班级学情', roles: ['teacher', 'admin'] },
       },
       // ---------------- 管理员 ----------------
+      {
+        path: 'admin/timetable',
+        name: 'admin-timetable',
+        component: () => import('@/views/admin/TimetableManageView.vue'),
+        meta: { title: '课表管理', roles: ['admin'] },
+      },
       {
         path: 'admin/users',
         name: 'admin-users',

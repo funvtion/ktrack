@@ -22,9 +22,11 @@ from . import (
     publications,
     question_requests,
     questions,
+    study_assistant,
     teaching,
     test_drafts,
     tests,
+    timetable,
 )
 from .schemas import ReplayIn, ReplayOut
 
@@ -43,6 +45,8 @@ router.include_router(publications.router)
 router.include_router(tests.router)
 router.include_router(prerequisites.router)
 router.include_router(teaching.router)
+router.include_router(study_assistant.router)
+router.include_router(timetable.router)
 
 
 @router.post("/analytics/replay", response_model=ReplayOut, summary="整班知识追踪重放")

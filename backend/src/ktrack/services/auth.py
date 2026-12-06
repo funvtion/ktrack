@@ -434,6 +434,24 @@ async def create_class(
     }
 
 
+async def list_invite_codes(session: AsyncSession, group: ClassGroup) -> list[dict[str, object]]:
+    rows = await session.scalars(
+        select(InviteCode)
+        .where(InviteCode.class_id == group.id)
+        .order_by(InviteCode.created_at.desc(), InviteCode.code)
+    )
+    return [
+        {
+            "code": row.code,
+            "class_id": group.id,
+            "class_name": group.name,
+            "expires_at": _as_utc(row.expires_at).isoformat(),
+            "is_active": row.is_active,
+        }
+        for row in rows
+    ]
+
+
 async def create_invite_code(
     session: AsyncSession, *, class_id: UUID, teacher_id: UUID, is_admin: bool = False
 ) -> dict:

@@ -242,6 +242,8 @@ export type M2ErrorCode =
   | 'invalid_class_target'
   | 'idempotency_conflict'
   | 'publication_already_submitted'
+  | 'publication_ended'
+  | 'official_practice_active'
   | 'rebuild_in_progress'
 
 /** 删除保护引用计数：类型不合并、不求和 */

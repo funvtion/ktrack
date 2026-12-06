@@ -9,7 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.security import CurrentUser, TeacherUserDep, require_roles
 from ..db import get_session
-from ..services import learning_analytics, learning_archive, learning_recommend, wrong_book
+from ..services import (
+    learning_analytics,
+    learning_archive,
+    learning_recommend,
+    practice_sessions,
+    wrong_book,
+)
 from ..services.learning_access import class_scope, student_scope
 from ..services.m4_access import forbidden
 from .m4 import M4Route
@@ -117,6 +123,8 @@ async def retry_wrong(
 async def wrong_explanation(
     wrong_id: UUID, session: Session, current: LearnerOrTeacher
 ) -> dict[str, Any]:
+    if "student" in current.roles:
+        await practice_sessions.guard_ai(session, current.user_id)
     result = await learning_recommend.explain(session, current, wrong_id)
     await session.commit()
     return result
@@ -124,9 +132,12 @@ async def wrong_explanation(
 
 @router.get("/students/{student_id}/error-stats")
 async def error_stats(
-    student_id: UUID, session: Session, current: LearnerOrTeacher
+    student_id: UUID,
+    session: Session,
+    current: LearnerOrTeacher,
+    course_id: UUID | None = None,
 ) -> dict[str, Any]:
-    return await wrong_book.error_stats(session, current, student_id)
+    return await wrong_book.error_stats(session, current, student_id, course_id=course_id)
 
 
 @router.get("/students/{student_id}/recommend-next")
@@ -171,8 +182,11 @@ async def learning_curve(
     current: AnalyticsUser,
     days: int = Query(30, ge=1, le=365),
     class_id: UUID | None = None,
+    course_id: UUID | None = None,
 ) -> dict[str, Any]:
-    return await learning_analytics.learning_curve(session, current, student_id, days, class_id)
+    return await learning_analytics.learning_curve(
+        session, current, student_id, days, class_id, course_id=course_id
+    )
 
 
 def _csv_response(text: str, name: str) -> Response:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,6 +28,9 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+
+    deepseek_api_key: SecretStr = SecretStr("")
+    deepseek_model: str = ""
 
     random_seed: int = 20261006
     data_dir: str = "data"

@@ -256,11 +256,20 @@ class TestClasses:
 class TestInviteAndJoin:
     async def test_teacher_generates_invite_code(self, client: httpx.AsyncClient) -> None:
         tokens = await _login(client, "teacher_demo")
-        resp = await client.post(f"/api/v1/classes/{CLASS_ID}/invite-codes", headers=_auth(tokens))
+        path = f"/api/v1/classes/{CLASS_ID}/invite-codes"
+        headers = _auth(tokens)
+        resp = await client.post(path, headers=headers)
         assert resp.status_code == 201
         body = resp.json()
         assert len(body["code"]) == 6
         assert body["is_active"] is True
+        revoked = await client.delete(f"/api/v1/invite-codes/{body['code']}", headers=headers)
+        assert revoked.status_code == 200, revoked.text
+        listed = await client.get(path, headers=headers)
+        assert listed.status_code == 200, listed.text
+        codes = {row["code"]: row for row in listed.json()}
+        assert codes["KT2026"]["class_id"] == str(CLASS_ID)
+        assert codes[body["code"]]["is_active"] is False
 
     async def test_student_cannot_generate_code_403(self, client: httpx.AsyncClient) -> None:
         tokens = await _login(client, "student_demo")

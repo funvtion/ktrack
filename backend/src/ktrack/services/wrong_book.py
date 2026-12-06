@@ -210,10 +210,16 @@ async def set_cause(
 
 
 async def error_stats(
-    session: AsyncSession, actor: CurrentUser, student_id: UUID
+    session: AsyncSession,
+    actor: CurrentUser,
+    student_id: UUID,
+    *,
+    course_id: UUID | None = None,
 ) -> dict[str, Any]:
     await student_scope(session, actor, student_id)
     query = _wrong_rows().where(_WRONG.user_id == student_id)
+    if course_id is not None:
+        query = query.where(KnowledgePoint.course_id == course_id)
     if actor.user_id != student_id or "student" not in actor.roles:
         query = query.where(
             teacher_can_view_attempt(actor.user_id, _ITEM.publication_id, student_id)

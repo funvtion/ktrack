@@ -633,6 +633,7 @@ class Publication(UUIDPrimaryKeyMixin, Base):
     published_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PublicationItem(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

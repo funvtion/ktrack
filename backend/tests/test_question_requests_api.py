@@ -248,6 +248,14 @@ async def test_update_request_approve_appends_version(
     teacher = await _headers(client, "teacher_demo")
     admin = await _headers(client, "admin_demo")
     question = await _admin_question(client, admin)
+    baseline_path = f"/api/v1/questions/{question['id']}/request-baseline"
+    student = await _headers(client, "student_demo")
+    assert (await client.get(baseline_path, headers=student)).status_code == 403
+    baseline_response = await client.get(baseline_path, headers=teacher)
+    assert baseline_response.status_code == 200, baseline_response.text
+    baseline = baseline_response.json()
+    assert baseline["stem"] == question["stem"]
+    assert baseline["correct_answer"] == question["correct_answer"]
 
     submitted = await client.post(
         QUESTION_REQUEST_URL,
@@ -255,7 +263,7 @@ async def test_update_request_approve_appends_version(
             "course_id": str(COURSE_ID),
             "request_type": "update",
             "target_question_id": question["id"],
-            "base_version_no": 1,
+            "base_content_hash": baseline["content_hash"],
             "payload": _content("M4-API-1", stem="改后的题干", difficulty=4),
         },
         headers=teacher,

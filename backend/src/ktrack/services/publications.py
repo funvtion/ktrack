@@ -40,6 +40,7 @@ from . import question_versions as version_service
 from . import test_drafts as drafts_service
 from .audit import write_audit
 from .errors import ServiceError
+from .practice_sessions import can_end
 
 
 class _SubmissionStatusService(Protocol):
@@ -285,6 +286,7 @@ def _publication_summary(publication: Publication, target_count: int) -> dict[st
         "question_count": publication.question_count,
         "total_score": _money(publication.total_score),
         "published_at": publication.published_at,
+        "ended_at": publication.ended_at,
         "target_count": target_count,
     }
 
@@ -368,6 +370,9 @@ async def get_publication(
         "version_no": publication.version_no,
         "publisher": await _publisher_out(session, publication=publication),
         "published_at": publication.published_at,
+        "ended_at": publication.ended_at,
+        "can_end": publication.ended_at is None
+        and await can_end(session, actor_id, actor_roles, publication_id),
         "question_count": publication.question_count,
         "total_score": _money(publication.total_score),
         "grading_version": publication.grading_version,
@@ -390,7 +395,12 @@ async def get_publication(
 
 
 async def list_student_publications(
-    session: AsyncSession, *, user_id: UUID, page: int, page_size: int
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    page: int,
+    page_size: int,
+    course_id: UUID | None = None,
 ) -> dict[str, Any]:
     """学生可见的已发布试卷列表：本人当前所属目标班 ∪ 已提交过的发布。"""
     stmt = (
@@ -400,6 +410,8 @@ async def list_student_publications(
         .where(ClassMember.user_id == user_id)
         .distinct()
     )
+    if course_id is not None:
+        stmt = stmt.where(Publication.course_id == course_id)
     count_value = await session.scalar(select(func.count()).select_from(stmt.subquery()))
     total = int(count_value) if count_value is not None else 0
     rows = list(
@@ -429,10 +441,11 @@ async def list_student_publications(
                 "course_id": publication.course_id,
                 "version_no": publication.version_no,
                 "published_at": publication.published_at,
+                "ended_at": publication.ended_at,
                 "question_count": publication.question_count,
                 "total_score": _money(publication.total_score),
                 "submitted": submitted,
-                "can_submit": bool(can_submit),
+                "can_submit": bool(can_submit) and publication.ended_at is None,
                 "attempt_id": entry.get("attempt_id"),
             }
         )
@@ -452,6 +465,7 @@ async def get_student_publication(
     can_submit = entry.get("can_submit")
     if can_submit is None:
         can_submit = not submitted
+    end = await session.scalar(select(Publication.ended_at).where(Publication.id == publication_id))
     return {
         "publication_id": snapshot.publication_id,
         "title": snapshot.title,
@@ -460,7 +474,8 @@ async def get_student_publication(
         "question_count": len(snapshot.items),
         "total_score": _money(snapshot.total_score),
         "submitted": submitted,
-        "can_submit": bool(can_submit),
+        "can_submit": bool(can_submit) and end is None,
+        "ended_at": end,
         "attempt_id": entry.get("attempt_id"),
         "items": [
             {

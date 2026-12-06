@@ -368,6 +368,14 @@ onMounted(load)
           <el-button type="primary" link :loading="resultLoading" @click="openExistingResult">查找本次结果</el-button>
         </el-alert>
         <el-alert
+          v-else-if="detail.ended_at"
+          class="banner"
+          type="info"
+          :closable="false"
+          show-icon
+          title="本次正式作答已结束。完成其他正在作答的试卷后即可使用学习助手。"
+        />
+        <el-alert
           v-else-if="hasPendingKey"
           class="banner"
           type="warning"
@@ -392,10 +400,10 @@ onMounted(load)
           type="info"
           :closable="false"
           show-icon
-          title="提交前不显示标准答案；提交后按发布快照展示答案与解析。"
+          title="正式作答期间暂停学习助手。退出页面仍保留作答状态。"
         />
 
-        <div class="question-list">
+        <div v-if="!detail.ended_at" class="question-list">
           <article v-for="(item, index) in detail.items" :key="item.item_id" class="question kt-card">
             <div class="question__head">
               <span class="question__index">{{ index + 1 }}</span>

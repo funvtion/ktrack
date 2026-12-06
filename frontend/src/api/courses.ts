@@ -29,6 +29,8 @@ export interface KnowledgeSearchQuery {
 
 export const courseApi = {
   list: (query: CourseQuery = {}) => get<Page<Course>>('/courses', { ...query }),
+  teaching: () =>
+    get<(Pick<Course, 'code' | 'name' | 'semester'> & { course_id: string })[]>('/users/me/teaching-courses'),
   detail: (id: string) => get<CourseDetail>(`/courses/${id}`),
   create: (payload: CourseCreatePayload) => post<Course>('/courses', payload),
   update: (id: string, payload: CourseUpdatePayload) =>

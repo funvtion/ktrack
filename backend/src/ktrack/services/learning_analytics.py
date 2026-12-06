@@ -16,6 +16,7 @@ from ..db.learning_models import WrongQuestionRetry
 from ..db.m4_models import BKTEvent, OfficialAttempt, OfficialMasterySnapshot
 from ..db.models import (
     ClassGroup,
+    ClassMember,
     KnowledgePoint,
     Publication,
     PublicationTarget,
@@ -55,6 +56,43 @@ def _class_target(class_id: UUID) -> Any:
     )
 
 
+def _class_mastery_query(group: ClassGroup) -> Any:
+    return with_observation_source(latest_mastery_query()).where(
+        BKTEvent.user_id.in_(class_students(group.id)),
+        BKTEvent.course_id == group.course_id,
+        _class_target(group.id),
+    )
+
+
+async def member_roster(session: AsyncSession, group: ClassGroup) -> list[dict[str, Any]]:
+    latest = _class_mastery_query(group).subquery()
+    averages = (
+        select(latest.c.user_id, func.avg(latest.c.mastery).label("avg_mastery"))
+        .where(latest.c.rank == 1)
+        .group_by(latest.c.user_id)
+        .subquery()
+    )
+    rows = await session.execute(
+        select(
+            User.id, User.username, User.display_name, ClassMember.joined_at, averages.c.avg_mastery
+        )
+        .join(ClassMember, ClassMember.user_id == User.id)
+        .outerjoin(averages, averages.c.user_id == User.id)
+        .where(ClassMember.class_id == group.id, User.id.in_(class_students(group.id)))
+        .order_by(ClassMember.joined_at, User.id)
+    )
+    return [
+        {
+            "user_id": user_id,
+            "username": username,
+            "display_name": name,
+            "joined_at": utc_time(joined_at),
+            "avg_mastery": float(average) if average is not None else None,
+        }
+        for user_id, username, name, joined_at, average in rows
+    ]
+
+
 async def mastery_table(
     session: AsyncSession, actor: CurrentUser, class_id: UUID
 ) -> dict[str, Any]:
@@ -73,15 +111,7 @@ async def mastery_table(
             .order_by(KnowledgePoint.code, KnowledgePoint.id)
         )
     ).all()
-    latest = (
-        with_observation_source(latest_mastery_query())
-        .where(
-            BKTEvent.user_id.in_(class_students(group.id)),
-            BKTEvent.course_id == group.course_id,
-            _class_target(group.id),
-        )
-        .subquery()
-    )
+    latest = _class_mastery_query(group).subquery()
     values = {
         (user_id, point_id): float(value)
         for user_id, point_id, value in await session.execute(
@@ -159,7 +189,13 @@ async def grade_summary(session: AsyncSession, group: ClassGroup) -> dict[str, A
 
 
 async def learning_curve(
-    session: AsyncSession, actor: CurrentUser, student_id: UUID, days: int, class_id: UUID | None
+    session: AsyncSession,
+    actor: CurrentUser,
+    student_id: UUID,
+    days: int,
+    class_id: UUID | None,
+    *,
+    course_id: UUID | None = None,
 ) -> dict[str, Any]:
     student = await student_scope(session, actor, student_id, class_id=class_id)
     cutoff = datetime.now(SHANGHAI).date() - timedelta(days=days - 1)
@@ -176,6 +212,8 @@ async def learning_curve(
         .join(OfficialMasterySnapshot, OfficialMasterySnapshot.event_id == BKTEvent.id)
         .join(KnowledgePoint, KnowledgePoint.id == BKTEvent.knowledge_point_id)
     ).where(BKTEvent.user_id == student.id, observed_at >= start)
+    if course_id is not None:
+        query = query.where(BKTEvent.course_id == course_id)
     if class_id is not None:
         query = query.where(_class_target(class_id))
     elif "admin" not in actor.roles and (

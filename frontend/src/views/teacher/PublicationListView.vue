@@ -9,7 +9,7 @@ import {
   type PublicationSummary,
 } from '@/api'
 import { m2ErrorOf, m2ErrorMessage } from '@/utils/m2Error'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import AsyncState from '@/components/AsyncState.vue'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -27,6 +27,7 @@ const detail = ref<PublicationDetail | null>(null)
 const resultClassId = ref('')
 const results = ref<PublicationResultRow[]>([])
 const resultsLoading = ref(false)
+const ending = ref(false)
 
 function showError(err: unknown, fallback: string): void {
   const m2 = m2ErrorOf(err)
@@ -89,6 +90,33 @@ async function loadResults(): Promise<void> {
   }
 }
 
+async function endPractice(): Promise<void> {
+  const publication = detail.value
+  if (!publication?.can_end || publication.ended_at || ending.value) return
+  try {
+    await ElMessageBox.confirm(
+      '结束后，所有目标班的学生将不能再提交这份试卷，已提交的成绩可以继续查看。',
+      '结束正式作答',
+      { type: 'warning', confirmButtonText: '结束作答', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  ending.value = true
+  try {
+    const { ended_at } = await publicationApi.end(publication.id)
+    if (detail.value?.id === publication.id) {
+      detail.value = { ...detail.value, ended_at, can_end: false }
+    }
+    ElMessage.success('已结束正式作答')
+    await load()
+  } catch (err) {
+    showError(err, '结束作答失败')
+  } finally {
+    ending.value = false
+  }
+}
+
 watch(courseId, () => {
   page.value = 1
   void load()
@@ -122,6 +150,9 @@ onMounted(async () => {
         <el-table-column prop="total_score" label="总分" width="100" />
         <el-table-column prop="target_count" label="目标班" width="90" />
         <el-table-column prop="published_at" label="发布时间" width="180" />
+        <el-table-column label="作答状态" width="105">
+          <template #default="{ row }">{{ row.ended_at ? '已结束' : '开放' }}</template>
+        </el-table-column>
         <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }"><el-button text type="primary" @click="openDetail(row)">详情</el-button></template>
         </el-table-column>
@@ -141,6 +172,11 @@ onMounted(async () => {
           <el-descriptions-item label="发布时间">{{ detail.published_at }}</el-descriptions-item>
           <el-descriptions-item label="总分">{{ detail.total_score }}</el-descriptions-item>
           <el-descriptions-item label="判分版本">{{ detail.grading_version }}</el-descriptions-item>
+          <el-descriptions-item label="正式作答" :span="2">
+            <span v-if="detail.ended_at">已结束</span>
+            <el-button v-else-if="detail.can_end" type="warning" plain size="small" :loading="ending" @click="endPractice">结束作答</el-button>
+            <span v-else>开放</span>
+          </el-descriptions-item>
           <el-descriptions-item label="目标班" :span="2">
             <el-tag v-for="target in detail.targets" :key="target.class_id" size="small" class="target-tag">{{ target.class_name }}</el-tag>
           </el-descriptions-item>

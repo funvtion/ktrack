@@ -25,6 +25,7 @@ from ..engine.submission_grading import (
 from .errors import ServiceError
 from .knowledge_tracing import record_observations
 from .m4_access import forbidden, lock_m4_course, lock_student, teacher_can_view_attempt
+from .practice_sessions import ended_at
 from .publication_snapshot import (
     PublicationSnapshot,
     load_for_grading,
@@ -209,6 +210,8 @@ async def submit(
     if existing is not None:
         return await _existing_result(session, existing, publication_id, answers), True
 
+    if await ended_at(session, publication_id):
+        raise ServiceError(409, "publication_ended", "该试卷已结束作答")
     snapshot = await load_for_grading(session, publication_id=publication_id, user_id=user_id)
     if snapshot.course_id != course_id:
         raise forbidden()
@@ -259,13 +262,21 @@ async def result(session: AsyncSession, *, actor: CurrentUser, attempt_id: UUID)
 
 
 async def history(
-    session: AsyncSession, *, actor: CurrentUser, student_id: UUID, page: int, page_size: int
+    session: AsyncSession,
+    *,
+    actor: CurrentUser,
+    student_id: UUID,
+    page: int,
+    page_size: int,
+    course_id: UUID | None = None,
 ) -> dict[str, Any]:
     query = (
         select(OfficialAttempt, Publication)
         .join(Publication, Publication.id == OfficialAttempt.publication_id)
         .where(OfficialAttempt.user_id == student_id)
     )
+    if course_id is not None:
+        query = query.where(Publication.course_id == course_id)
     teacher_scope = "admin" not in actor.roles and not (
         "student" in actor.roles and actor.user_id == student_id
     )

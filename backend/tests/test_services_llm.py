@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
+from pydantic import SecretStr
 
 from ktrack.core.config import Settings
+from ktrack.services import deepseek
+from ktrack.services.errors import ServiceError
 from ktrack.services.llm import (
     CAUSE_LABELS,
     CassetteProvider,
@@ -20,6 +25,52 @@ from ktrack.services.llm import (
     TemplateProvider,
     build_provider,
 )
+
+
+@pytest.mark.parametrize("upstream_status", [200, 402])
+async def test_deepseek_adapter_handles_completion_and_insufficient_balance(
+    monkeypatch: pytest.MonkeyPatch, upstream_status: int,
+) -> None:
+    settings = Settings(deepseek_api_key=SecretStr("test-token"), deepseek_model="test-model")
+    client = httpx.AsyncClient
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://api.deepseek.com/chat/completions"
+        assert request.headers["Authorization"] == "Bearer test-token"
+        payload = json.loads(request.content)
+        assert payload["model"] == "test-model"
+        assert payload["response_format"] == {"type": "json_object"}
+        assert json.loads(payload["messages"][1]["content"])["evidence"] == {"掌握度": 0.4}
+        if upstream_status == 402:
+            return httpx.Response(402, json={"error": {"message": "Insufficient Balance"}})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps({"supported": True, "answer": "复习一次方程"})
+                        },
+                    }
+                ]
+            },
+        )
+
+    def mock_client(**kwargs: Any) -> httpx.AsyncClient:
+        return client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(deepseek, "get_settings", lambda: settings)
+    monkeypatch.setattr(deepseek.httpx, "AsyncClient", mock_client)
+    if upstream_status == 402:
+        with pytest.raises(ServiceError) as error:
+            await deepseek.answer("给出复习计划", {"掌握度": 0.4})
+        assert error.value.status_code == 503
+        assert error.value.code == "assistant_insufficient_balance"
+        assert "余额不足" in error.value.message
+        return
+    result = await deepseek.answer("给出复习计划", {"掌握度": 0.4})
+    assert result.supported and result.answer == "复习一次方程"
 
 
 def make_ctx(cause: str = "unmastered", **overrides: object) -> ExplanationContext:

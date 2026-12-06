@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { courseApi, questionApi, type CourseDetail, type KnowledgeNode, type TestPaper } from '@/api'
+import { courseApi, isMockMode, questionApi, type CourseDetail, type KnowledgeNode, type TestPaper } from '@/api'
 import { useSessionStore } from '@/stores/session'
 import { formatDate, percent } from '@/utils/format'
 import AsyncState from '@/components/AsyncState.vue'
@@ -37,7 +37,6 @@ async function loadPapers(): Promise<void> {
   try {
     papers.value = await questionApi.papers(courseId.value)
   } catch {
-    // GET /tests 本轮未交付：试卷区独立降级，不影响课程与知识点加载
     papers.value = []
     papersUnavailable.value = true
   } finally {
@@ -61,7 +60,7 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
   }
-  void loadPapers()
+  if (isMockMode) void loadPapers()
 }
 
 function startPractice(paperId: string): void {
@@ -127,7 +126,7 @@ onMounted(load)
               <el-button size="small" @click="router.push(`/wrong-book?knowledge_id=${selected.id}`)">
                 该知识点的错题
               </el-button>
-              <el-button size="small" @click="router.push('/recommend')">去练这个知识点</el-button>
+              <el-button size="small" @click="router.push({ name: 'recommend' })">查看推荐练习</el-button>
             </div>
           </div>
         </section>
@@ -143,15 +142,22 @@ onMounted(load)
             <p class="kt-muted overview__meta">{{ formatDate(course?.created_at) }} 创建</p>
           </div>
 
-          <div class="kt-card kt-card--pad">
+          <div v-if="isStudent && !isMockMode" class="kt-card kt-card--pad">
+            <div class="kt-section-title">练习试卷</div>
+            <p class="detail-hint">查看老师发布给你所在班级的试卷，开始作答或查看已提交试卷的成绩。</p>
+            <el-button type="primary" @click="router.push({ name: 'student-publications', query: { course_id: courseId } })">
+              查看本课程试卷
+            </el-button>
+          </div>
+          <div v-else-if="isMockMode" class="kt-card kt-card--pad">
             <div class="kt-section-title">练习试卷</div>
             <el-alert
               v-if="papersUnavailable"
               type="info"
               :closable="false"
               show-icon
-              title="试卷列表接口本轮未接入"
-              description="课程与知识点管理不受影响；试卷能力随发布版本/M4 单独交付。"
+              title="练习试卷加载失败"
+              description="请刷新页面后重试。"
             />
             <el-skeleton v-else-if="papersLoading" :rows="3" animated />
             <el-empty v-else-if="!publishedPapers.length" description="暂无已发布试卷" :image-size="70" />

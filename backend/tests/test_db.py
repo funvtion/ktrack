@@ -29,7 +29,7 @@ def _clear_singletons() -> Iterator[None]:
 
 class TestBase:
     def test_metadata_contains_the_frozen_tables(self) -> None:
-        # 现有业务表和新增的错题、订正及学情归档表。
+        # 元数据应包含用于迁移的全部业务表。
         assert set(Base.metadata.tables) == {
             "attempts",
             "audit_logs",
@@ -40,6 +40,9 @@ class TestBase:
             "class_teachers",
             "courses",
             "explanation_cache",
+            "homeroom_courses",
+            "homeroom_members",
+            "homerooms",
             "invite_codes",
             "knowledge_points",
             "kp_prerequisites",
@@ -48,6 +51,7 @@ class TestBase:
             "official_attempt_items",
             "official_attempts",
             "official_mastery_snapshots",
+            "official_practice_sessions",
             "official_wrong_questions",
             "publication_items",
             "publication_targets",
@@ -60,6 +64,8 @@ class TestBase:
             "test_drafts",
             "test_questions",
             "tests",
+            "timetable_lessons",
+            "timetable_teachers",
             "user_roles",
             "users",
             "wrong_questions",

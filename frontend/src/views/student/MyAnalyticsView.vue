@@ -3,8 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { EChartsOption } from 'echarts'
 import {
   attemptApi,
+  courseApi,
   learningApi,
   type AttemptHistoryItem,
+  type Course,
   type ErrorStats,
   type LearningCurve,
 } from '@/api'
@@ -21,10 +23,13 @@ const session = useSessionStore()
 
 const loading = ref(true)
 const error = ref('')
+const courses = ref<Course[]>([])
+const courseId = ref('')
 const days = ref(30)
 const curve = ref<LearningCurve | null>(null)
 const stats = ref<ErrorStats | null>(null)
 const history = ref<AttemptHistoryItem[]>([])
+let latestRequest = 0
 
 const knowledgeRows = computed(() => {
   return (curve.value?.by_knowledge ?? [])
@@ -176,49 +181,82 @@ const causePieOption = computed<EChartsOption>(() => {
   }
 })
 
-async function load(): Promise<void> {
+async function loadCourses(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const userId = session.user?.id ?? ''
-    const [curveData, errorStats, historyPage] = await Promise.all([
-      learningApi.learningCurve(userId, days.value),
-      learningApi.errorStats(userId),
-      attemptApi.history(userId, 1, 20),
-    ])
-    curve.value = curveData
-    stats.value = errorStats
-    history.value = historyPage.items
+    const items: Course[] = []
+    for (let page = 1; ; page += 1) {
+      const result = await courseApi.list({ page, page_size: 100 })
+      items.push(...result.items)
+      if (!result.items.length || items.length >= result.total) break
+    }
+    courses.value = items
+    courseId.value = items[0]?.id ?? ''
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '学情数据加载失败'
+    error.value = err instanceof Error ? err.message : '学科列表加载失败'
   } finally {
     loading.value = false
   }
 }
 
-watch(days, load)
-onMounted(load)
+async function loadStats(): Promise<void> {
+  const userId = session.user?.id
+  const selectedCourse = courseId.value
+  if (!userId || !selectedCourse) return
+  const request = ++latestRequest
+  loading.value = true
+  error.value = ''
+  try {
+    const [curveData, errorStats, historyPage] = await Promise.all([
+      learningApi.learningCurve(userId, days.value, undefined, selectedCourse),
+      learningApi.errorStats(userId, selectedCourse),
+      attemptApi.history(userId, 1, 20, selectedCourse),
+    ])
+    if (request !== latestRequest) return
+    curve.value = curveData
+    stats.value = errorStats
+    history.value = historyPage.items
+  } catch (err) {
+    if (request === latestRequest) error.value = err instanceof Error ? err.message : '学情数据加载失败'
+  } finally {
+    if (request === latestRequest) loading.value = false
+  }
+}
+
+function reload(): Promise<void> {
+  return courseId.value ? loadStats() : loadCourses()
+}
+
+watch([courseId, days], loadStats)
+onMounted(loadCourses)
 </script>
 
 <template>
   <div class="kt-page">
-    <PageHeader title="我的学情" subtitle="掌握度来自每次作答后的 BKT 更新快照；曲线按时间窗聚合，切换时间窗会重新取数。">
+    <PageHeader title="我的学情" subtitle="按学科查看掌握度、作答正确率和错因分布。时间范围用于筛选掌握度快照。">
       <template #actions>
-        <el-select v-model="days" class="days-select">
+        <div class="subject-filter">
+          <span>学科</span>
+          <el-select v-model="courseId" aria-label="学科" class="course-select" placeholder="选择学科" :disabled="!courses.length">
+            <el-option v-for="course in courses" :key="course.id" :label="course.name" :value="course.id" />
+          </el-select>
+        </div>
+        <el-select v-model="days" aria-label="掌握度时间范围" class="days-select" :disabled="!courseId">
           <el-option label="近 7 天" :value="7" />
           <el-option label="近 30 天" :value="30" />
           <el-option label="近 90 天" :value="90" />
         </el-select>
-        <el-button :loading="loading" @click="load">刷新</el-button>
+        <el-button :loading="loading" @click="reload">刷新</el-button>
       </template>
     </PageHeader>
 
-    <AsyncState :loading="loading" :error="error" @retry="load">
+    <AsyncState :loading="loading" :error="error" :empty="!courseId" empty-text="加入课程班后可按学科查看学情" @retry="reload">
       <div class="kt-grid kt-grid--4 analytics-stats">
-        <StatCard label="平均掌握度" :value="percent(averageMastery)" tone="primary" :hint="`覆盖 ${knowledgeRows.length} 个知识点`" />
+        <StatCard label="平均掌握度" :value="knowledgeRows.length ? percent(averageMastery) : '—'" tone="primary" :hint="`覆盖 ${knowledgeRows.length} 个知识点`" />
         <StatCard label="最薄弱知识点" :value="weakest?.knowledge_name ?? '—'" tone="danger" :hint="weakest ? percent(weakest.mastery) : '暂无数据'" />
         <StatCard label="最强知识点" :value="strongest?.knowledge_name ?? '—'" tone="success" :hint="strongest ? percent(strongest.mastery) : '暂无数据'" />
-        <StatCard label="平均正确率" :value="percent(accuracy, 1)" tone="warning" :hint="`${history.length} 次作答`" />
+        <StatCard label="平均正确率" :value="history.length ? percent(accuracy, 1) : '—'" tone="warning" :hint="history.length ? `最近 ${history.length} 次作答` : '暂无作答记录'" />
       </div>
 
       <section class="kt-card kt-card--pad analytics-section">
@@ -264,6 +302,18 @@ onMounted(load)
 </template>
 
 <style scoped>
+.subject-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--kt-text-secondary);
+  font-size: 14px;
+}
+
+.course-select {
+  width: 200px;
+}
+
 .days-select {
   width: 130px;
 }

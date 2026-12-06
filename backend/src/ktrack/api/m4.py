@@ -332,11 +332,21 @@ async def get_attempt_result(
     "/students/{student_id}/attempts", responses=_READ_ERRORS, summary="分页读取正式作答历史"
 )
 async def get_attempt_history(
-    student_id: UUID, session: Session, actor: ReadActor, page: Page = 1, page_size: PageSize = 20
+    student_id: UUID,
+    session: Session,
+    actor: ReadActor,
+    page: Page = 1,
+    page_size: PageSize = 20,
+    course_id: UUID | None = None,
 ) -> OfficialAttemptHistory:
     return OfficialAttemptHistory.model_validate(
         await official_attempts.history(
-            session, actor=actor, student_id=student_id, page=page, page_size=page_size
+            session,
+            actor=actor,
+            student_id=student_id,
+            page=page,
+            page_size=page_size,
+            course_id=course_id,
         )
     )
 

@@ -52,14 +52,15 @@ export const learningApi = {
     post<RetryResult>(`/wrong-questions/${id}/retry`, { answer, idempotency_key: idempotencyKey }),
   explanation: (id: string) =>
     post<WrongExplanation>(`/wrong-questions/${id}/explanation`, {}),
-  errorStats: (studentId: string) => get<ErrorStats>(`/students/${studentId}/error-stats`),
+  errorStats: (studentId: string, courseId?: string) =>
+    get<ErrorStats>(`/students/${studentId}/error-stats`, { course_id: courseId }),
   recommendNext: (studentId: string) =>
     get<RecommendItem | null>(`/students/${studentId}/recommend-next`),
   recommend: (limit = 5) => get<RecommendItem[]>('/recommend', { limit }),
 
   masteryTable: (classId: string) => get<MasteryTable>(`/classes/${classId}/mastery-table`),
-  learningCurve: (studentId: string, days = 30, classId?: string) =>
-    get<LearningCurve>(`/students/${studentId}/learning-curve`, { days, class_id: classId }),
+  learningCurve: (studentId: string, days = 30, classId?: string, courseId?: string) =>
+    get<LearningCurve>(`/students/${studentId}/learning-curve`, { days, class_id: classId, course_id: courseId }),
   gradeSummary: (classId: string) => get<GradeSummary>(`/classes/${classId}/grade-summary`),
   importArchive: (classId: string, csv: string) =>
     post<LearningArchive & { imported: number; skipped: number }>('/import', { class_id: classId, csv }),
